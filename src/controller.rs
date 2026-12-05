@@ -307,7 +307,7 @@ impl State {
 
     fn tap(&mut self, button: usize, layer: usize) {
         if self.numbers {
-            KeyCombo::numpad_digit(DIGITS[button]).press();
+            KeyCombo::digit(DIGITS[button]).press();
         } else if button == LAYER_BUTTON {
             self.layer = (self.layer + 1) % self.config.layers.len();
             if !self.config.keep_shows_running {

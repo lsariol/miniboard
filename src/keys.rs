@@ -28,8 +28,10 @@ impl KeyCombo {
         Ok(KeyCombo(keys))
     }
 
-    pub fn numpad_digit(digit: u8) -> KeyCombo {
-        KeyCombo(vec![VK_NUMPAD0 + digit as u16])
+    /// The digit on the keyboard's top row, not the number pad: Windows turns Shift with a
+    /// number pad digit into End, Home and the like, so Shift+1 would never arrive.
+    pub fn digit(digit: u8) -> KeyCombo {
+        KeyCombo(vec![b'0' as u16 + digit as u16])
     }
 
     pub fn press(&self) {
@@ -136,6 +138,13 @@ mod tests {
         );
         assert_eq!(KeyCombo::parse("alt + o").unwrap().0, vec![0x12, 0x4F]);
         assert_eq!(KeyCombo::parse("Numpad7").unwrap().0, vec![0x67]);
+    }
+
+    #[test]
+    fn digits_are_top_row_keys() {
+        // VK '1' to '9', the same keys "1" to "9" parse to; never VK_NUMPAD1 (0x61).
+        assert_eq!(KeyCombo::digit(1).0, vec![0x31]);
+        assert_eq!(KeyCombo::digit(9).0, KeyCombo::parse("9").unwrap().0);
     }
 
     #[test]
