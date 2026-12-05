@@ -1,0 +1,8 @@
+# Text files are LF in the repository and in every checkout.
+* text=auto eol=lf
+
+# The built firmware is kept byte for byte, as the bootloader receives it.
+*.hex -text
+
+*.ico  binary
+*.rgba binary

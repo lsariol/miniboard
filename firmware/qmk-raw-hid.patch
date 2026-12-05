@@ -1,0 +1,29 @@
+diff --git a/tmk_core/protocol/vusb/vusb.c b/tmk_core/protocol/vusb/vusb.c
+index 7e8bc65e..1cf2f858 100644
+--- a/tmk_core/protocol/vusb/vusb.c
++++ b/tmk_core/protocol/vusb/vusb.c
+@@ -147,7 +147,7 @@ static void send_report(uint8_t endpoint, void *report, size_t size) {
+  * RAW HID
+  *------------------------------------------------------------------*/
+ #ifdef RAW_ENABLE
+-#    define RAW_BUFFER_SIZE 32
++#    define RAW_BUFFER_SIZE 8
+ #    define RAW_EPSIZE 8
+ 
+ static uint8_t raw_output_buffer[RAW_BUFFER_SIZE];
+@@ -158,13 +158,13 @@ static void send_raw_hid(uint8_t *data, uint8_t length) {
+         return;
+     }
+ 
+-    send_report(4, data, 32);
++    send_report(4, data, RAW_BUFFER_SIZE);
+ }
+ 
+ void raw_hid_task(void) {
+     usbPoll();
+ 
+-    if (!usbConfiguration || !usbInterruptIsReady4()) {
++    if (!usbConfiguration) {
+         return;
+     }
+ 

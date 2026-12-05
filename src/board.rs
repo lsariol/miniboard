@@ -1,0 +1,422 @@
+//! The MiniBoard's Raw HID protocol: button state in, LED colours and light shows out.
+//!
+//! Each report is one 8-byte message, which is one USB packet on the board's software
+//! USB. The board sends its whole button state (held buttons and a press count per
+//! button), so a lost or merged message never loses a press or leaves a button stuck.
+//! Light shows are stored on the board a few bytes at a time, each part answered before
+//! the next is sent, since a stream of messages can jam its USB channel.
+
+use std::time::{Duration, Instant};
+
+use hidapi::{HidApi, HidDevice};
+
+use crate::lightshow::SHOW_SIZE;
+
+pub const VENDOR_ID: u16 = 0x20A0;
+pub const PRODUCT_ID: u16 = 0x422D;
+pub const RAW_USAGE_PAGE: u16 = 0xFF60;
+const RAW_USAGE: u16 = 0x61;
+const MESSAGE_SIZE: usize = 8;
+/// The firmware version this program talks to; raised whenever the messages change.
+pub const PROTOCOL_VERSION: u8 = 7;
+pub const BUTTON_COUNT: usize = 9;
+/// How many light shows made in the program the board stores.
+pub const SHOW_SLOTS: usize = 24;
+/// Effect codes for those shows: the one being tried out, then one per slot.
+pub const EFFECT_TRY: u8 = 0x0F;
+pub const EFFECT_SLOT_FIRST: u8 = 0x10;
+const TRY_SLOT: u8 = 0xFF;
+const SHOW_CHUNK: usize = 5;
+const REPLY_TIMEOUT: Duration = Duration::from_millis(600);
+
+const MSG_HELLO: u8 = 0x01;
+const MSG_STATE: u8 = 0x03;
+const MSG_SET_LEDS: u8 = 0x12;
+const MSG_EFFECT: u8 = 0x13;
+const MSG_GOODBYE: u8 = 0x14;
+const MSG_SHOW_WRITE: u8 = 0x15;
+const MSG_SHOW_CRC: u8 = 0x16;
+const MSG_BOOTLOADER: u8 = 0x7F;
+
+pub type Rgb = [u8; 3];
+type Message = [u8; MESSAGE_SIZE];
+
+/// A button going down or up; buttons are numbered 0-8 from top-left, row by row.
+#[derive(Debug, PartialEq)]
+pub struct KeyEvent {
+    pub button: usize,
+    pub pressed: bool,
+}
+
+/// Two handles on the board, so reading button presses never waits behind LED writes.
+pub struct Board {
+    reader: Reader,
+    writer: Writer,
+}
+
+pub struct Reader {
+    device: HidDevice,
+    keys: KeyTracker,
+}
+
+pub struct Writer {
+    device: HidDevice,
+    leds_sent: [Option<Rgb>; BUTTON_COUNT],
+}
+
+impl Board {
+    /// Opens the board's Raw HID interface, not its keyboard interface.
+    pub fn open() -> Result<Board, String> {
+        let api =
+            HidApi::new().map_err(|e| format!("USB: could not start the HID library ({e})."))?;
+        let info = api
+            .device_list()
+            .find(|d| {
+                d.vendor_id() == VENDOR_ID
+                    && d.product_id() == PRODUCT_ID
+                    && d.usage_page() == RAW_USAGE_PAGE
+                    && d.usage() == RAW_USAGE
+            })
+            .ok_or(
+                "USB: MiniBoard not found. Check it is plugged in and runs the Raw HID firmware.",
+            )?;
+        let open = || {
+            info.open_device(&api).map_err(|e| {
+                format!("USB: could not open MiniBoard ({e}). Replug it and try again.")
+            })
+        };
+        Ok(Board {
+            reader: Reader {
+                device: open()?,
+                keys: KeyTracker::default(),
+            },
+            writer: Writer {
+                device: open()?,
+                leds_sent: [None; BUTTON_COUNT],
+            },
+        })
+    }
+
+    /// Asks the board for its protocol version.
+    pub fn hello(&mut self) -> Result<u8, String> {
+        self.writer.send(&[MSG_HELLO, 0, 0, 0, 0, 0, 0, 0])?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if let Some(message) = self.reader.read_message(200)?
+                && message[0] == MSG_HELLO
+            {
+                return Ok(message[1]);
+            }
+        }
+        Err("USB: MiniBoard did not answer. Replug it and try again.".into())
+    }
+
+    pub fn enter_bootloader(&mut self) -> Result<(), String> {
+        self.writer
+            .send(&[MSG_BOOTLOADER, b'B', b'O', b'O', b'T', 0, 0, 0])
+    }
+
+    /// Tells the board the program is closing, so it shows itself offline right away.
+    pub fn goodbye(&mut self) -> Result<(), String> {
+        self.writer.send(&[MSG_GOODBYE, 0, 0, 0, 0, 0, 0, 0])
+    }
+
+    pub fn split(self) -> (Reader, Writer) {
+        (self.reader, self.writer)
+    }
+}
+
+impl Reader {
+    /// Waits up to `timeout_ms` for button changes.
+    pub fn read(&mut self, timeout_ms: i32) -> Result<Vec<KeyEvent>, String> {
+        Ok(match self.read_message(timeout_ms)? {
+            Some(message) => self.keys.feed(&message),
+            None => Vec::new(),
+        })
+    }
+
+    fn read_message(&self, timeout_ms: i32) -> Result<Option<Message>, String> {
+        read_message(&self.device, timeout_ms)
+    }
+}
+
+fn read_message(device: &HidDevice, timeout_ms: i32) -> Result<Option<Message>, String> {
+    let mut buf = [0u8; MESSAGE_SIZE + 1];
+    let n = device
+        .read_timeout(&mut buf, timeout_ms)
+        .map_err(|e| format!("USB: reading from MiniBoard failed ({e})."))?;
+    // Windows may put the report ID (0) first.
+    let data = if n == MESSAGE_SIZE + 1 {
+        &buf[1..]
+    } else {
+        &buf[..n]
+    };
+    Ok(data.try_into().ok())
+}
+
+impl Writer {
+    /// Sends the LEDs that differ from what was last sent, or all of them when `all` is set.
+    /// Each message carries two neighbouring LEDs.
+    pub fn set_leds(&mut self, colors: &[Rgb; BUTTON_COUNT], all: bool) -> Result<(), String> {
+        let changed = |i: usize| i < BUTTON_COUNT && self.leds_sent[i] != Some(colors[i]);
+        let messages: Vec<Message> = (0..BUTTON_COUNT)
+            .step_by(2)
+            .filter(|&first| all || changed(first) || changed(first + 1))
+            .map(|first| {
+                let a = colors[first];
+                let b = colors.get(first + 1).copied().unwrap_or_default();
+                [
+                    MSG_SET_LEDS,
+                    first as u8,
+                    a[0],
+                    a[1],
+                    a[2],
+                    b[0],
+                    b[1],
+                    b[2],
+                ]
+            })
+            .collect();
+        for message in &messages {
+            self.send(message)?;
+        }
+        self.leds_sent = colors.map(Some);
+        Ok(())
+    }
+
+    /// Starts a light show on the board, or stops it with 0. One message, so it doubles
+    /// as the heartbeat that keeps the board online.
+    pub fn set_effect(&mut self, code: u8) -> Result<(), String> {
+        self.send(&[MSG_EFFECT, code, 0, 0, 0, 0, 0, 0])
+    }
+
+    /// Stores a light show in a slot, or in the board's memory for trying out when
+    /// `slot` is None. A running show that changes keeps going with the change.
+    pub fn write_show(
+        &mut self,
+        slot: Option<usize>,
+        bytes: &[u8; SHOW_SIZE],
+    ) -> Result<(), String> {
+        let slot = match slot {
+            Some(slot) if slot < SHOW_SLOTS => slot as u8,
+            Some(slot) => return Err(format!("Board: there is no light show slot {slot}.")),
+            None => TRY_SLOT,
+        };
+        for offset in (0..SHOW_SIZE).step_by(SHOW_CHUNK) {
+            let mut message = [MSG_SHOW_WRITE, slot, offset as u8, 0, 0, 0, 0, 0];
+            let end = (offset + SHOW_CHUNK).min(SHOW_SIZE);
+            message[3..3 + end - offset].copy_from_slice(&bytes[offset..end]);
+            let reply = self.request(&message, |r| {
+                r[0] == MSG_SHOW_WRITE && r[1] == slot && r[2] == offset as u8
+            })?;
+            if reply[3] != 1 {
+                return Err(
+                    "Board: it refused the light show. Flash the matching firmware.".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The CRC of each of the first `count` slots, to tell which need writing.
+    pub fn show_crcs(&mut self, count: usize) -> Result<Vec<u16>, String> {
+        let count = count.min(SHOW_SLOTS);
+        let mut crcs = Vec::with_capacity(count);
+        for first in (0..count).step_by(3) {
+            let message = [MSG_SHOW_CRC, first as u8, 0, 0, 0, 0, 0, 0];
+            let reply = self.request(&message, |r| r[0] == MSG_SHOW_CRC && r[1] == first as u8)?;
+            for i in 0..3.min(count - first) {
+                crcs.push(u16::from_le_bytes([reply[2 + i * 2], reply[3 + i * 2]]));
+            }
+        }
+        Ok(crcs)
+    }
+
+    /// Sends a message and waits for the board's answer to it. The answer is read from
+    /// this handle, which gets its own copy of everything the board sends, so the reader
+    /// never sees a gap.
+    fn request(
+        &mut self,
+        message: &Message,
+        is_answer: impl Fn(&Message) -> bool,
+    ) -> Result<Message, String> {
+        self.send(message)?;
+        let deadline = Instant::now() + REPLY_TIMEOUT;
+        while Instant::now() < deadline {
+            if let Some(reply) = read_message(&self.device, 50)?
+                && is_answer(&reply)
+            {
+                return Ok(reply);
+            }
+        }
+        Err("USB: MiniBoard didn't answer while storing light shows.".into())
+    }
+
+    fn send(&self, message: &Message) -> Result<(), String> {
+        // Windows expects the report ID first; Raw HID has none, so it is 0.
+        let mut buf = [0u8; MESSAGE_SIZE + 1];
+        buf[1..].copy_from_slice(message);
+        self.device
+            .write(&buf)
+            .map(|_| ())
+            .map_err(|e| format!("USB: writing to MiniBoard failed ({e})."))
+    }
+}
+
+/// Turns state messages into press and release events by comparing them with the last one.
+#[derive(Default)]
+struct KeyTracker {
+    last: Option<(u16, [u8; BUTTON_COUNT])>,
+}
+
+impl KeyTracker {
+    fn feed(&mut self, message: &Message) -> Vec<KeyEvent> {
+        if message[0] != MSG_STATE {
+            return Vec::new();
+        }
+        let held = u16::from_le_bytes([message[1], message[2]]);
+        let counts: [u8; BUTTON_COUNT] =
+            std::array::from_fn(|i| (message[3 + i / 2] >> ((i % 2) * 4)) & 0x0F);
+        // The first message after connecting is only the starting point.
+        let Some((old_held, old_counts)) = self.last.replace((held, counts)) else {
+            return Vec::new();
+        };
+
+        let mut events = Vec::new();
+        for button in 0..BUTTON_COUNT {
+            let was_held = old_held & (1 << button) != 0;
+            let now_held = held & (1 << button) != 0;
+            let presses = counts[button].wrapping_sub(old_counts[button]) & 0x0F;
+            let event = |pressed| KeyEvent { button, pressed };
+            if presses == 0 {
+                if was_held != now_held {
+                    events.push(event(now_held));
+                }
+                continue;
+            }
+            // Several presses can arrive in one message: replay each one in order.
+            if was_held {
+                events.push(event(false));
+            }
+            for n in 0..presses {
+                events.push(event(true));
+                if n + 1 < presses || !now_held {
+                    events.push(event(false));
+                }
+            }
+        }
+        events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs a board with MiniBoard's firmware plugged in: cargo test -- --ignored
+    /// Uses the last slot, and leaves it empty.
+    #[test]
+    #[ignore]
+    fn stores_shows_on_the_board() {
+        use crate::lightshow::{Block, BlockKind, Show, crc};
+        let mut board = Board::open().unwrap();
+        assert_eq!(board.hello().unwrap(), PROTOCOL_VERSION);
+        let (_reader, mut writer) = board.split();
+        let slot = SHOW_SLOTS - 1;
+        let show = Show {
+            name: "Test".into(),
+            blocks: vec![Block {
+                kind: BlockKind::Breathe,
+                ..Block::default()
+            }],
+        }
+        .to_bytes();
+        writer.write_show(Some(slot), &show).unwrap();
+        assert_eq!(writer.show_crcs(SHOW_SLOTS).unwrap()[slot], crc(&show));
+        let empty = [0xFF; SHOW_SIZE];
+        writer.write_show(Some(slot), &empty).unwrap();
+        assert_eq!(writer.show_crcs(SHOW_SLOTS).unwrap()[slot], crc(&empty));
+        assert!(writer.write_show(Some(SHOW_SLOTS), &show).is_err());
+    }
+
+    fn state(held: u16, counts: [u8; BUTTON_COUNT]) -> Message {
+        let mut m = [MSG_STATE, 0, 0, 0, 0, 0, 0, 0];
+        m[1..3].copy_from_slice(&held.to_le_bytes());
+        for (i, c) in counts.iter().enumerate() {
+            m[3 + i / 2] |= (c & 0x0F) << ((i % 2) * 4);
+        }
+        m
+    }
+
+    fn ev(button: usize, pressed: bool) -> KeyEvent {
+        KeyEvent { button, pressed }
+    }
+
+    #[test]
+    fn first_message_is_only_a_baseline() {
+        let mut keys = KeyTracker::default();
+        assert!(keys.feed(&state(1 << 3, [0; 9])).is_empty());
+    }
+
+    #[test]
+    fn press_and_release() {
+        let mut keys = KeyTracker::default();
+        keys.feed(&state(0, [0; 9]));
+        let mut counts = [0; 9];
+        counts[4] = 1;
+        assert_eq!(keys.feed(&state(1 << 4, counts)), vec![ev(4, true)]);
+        assert_eq!(keys.feed(&state(0, counts)), vec![ev(4, false)]);
+    }
+
+    #[test]
+    fn repeated_state_changes_nothing() {
+        let mut keys = KeyTracker::default();
+        keys.feed(&state(0, [0; 9]));
+        let mut counts = [0; 9];
+        counts[2] = 1;
+        keys.feed(&state(1 << 2, counts));
+        assert!(keys.feed(&state(1 << 2, counts)).is_empty());
+    }
+
+    #[test]
+    fn merged_taps_are_all_replayed() {
+        let mut keys = KeyTracker::default();
+        keys.feed(&state(0, [0; 9]));
+        let mut counts = [0; 9];
+        counts[1] = 3;
+        let expected = vec![
+            ev(1, true),
+            ev(1, false),
+            ev(1, true),
+            ev(1, false),
+            ev(1, true),
+            ev(1, false),
+        ];
+        assert_eq!(keys.feed(&state(0, counts)), expected);
+    }
+
+    #[test]
+    fn a_held_button_pressed_again_is_released_first() {
+        let mut keys = KeyTracker::default();
+        let mut counts = [0; 9];
+        counts[5] = 1;
+        keys.feed(&state(1 << 5, counts));
+        // Released and pressed again between two messages.
+        counts[5] = 2;
+        assert_eq!(
+            keys.feed(&state(1 << 5, counts)),
+            vec![ev(5, false), ev(5, true)]
+        );
+    }
+
+    #[test]
+    fn counts_wrap_around() {
+        let mut keys = KeyTracker::default();
+        let mut counts = [0; 9];
+        counts[0] = 15;
+        keys.feed(&state(0, counts));
+        counts[0] = 1;
+        // Two presses (15 -> 0 -> 1), each a press and a release.
+        assert_eq!(keys.feed(&state(0, counts)).len(), 4);
+    }
+}

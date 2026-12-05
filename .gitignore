@@ -1,0 +1,11 @@
+# Builds
+/target/
+
+# QMK, fetched by firmware/build.ps1
+/firmware/qmk_firmware/
+
+# Editor settings
+/.vscode/
+
+# Local runs
+.dev/
