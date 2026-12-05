@@ -162,8 +162,7 @@ the program, so previews on screen match the board frame for frame.
 
 ### Releases
 
-`.\package.ps1` builds the installer and update files into `.dev
-eleases`. It
+`.\package.ps1` builds the installer and update files into `.dev\releases`. It
 needs vpk, Velopack's packaging tool: install the .NET 8 SDK, then run
 `dotnet tool install -g vpk --version 1.3.39-g8d2844f`.
 
