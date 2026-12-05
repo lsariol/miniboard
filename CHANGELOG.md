@@ -7,7 +7,8 @@ The first version: a Windows program and new firmware for a 3x3 macro pad.
 ### Added
 
 - Each button can press a key combination, open a program, file or web address, toggle a text note, or start a light show, with a different action when it's held.
-- The top-left button switches between layers, each with its own colour and actions, and a held press turns the pad into a number pad. Its digits are the keyboard's top-row number keys, so holding Shift or Ctrl on the keyboard makes combinations such as Shift+1.
+- Layers, each with its own colour and actions. Any button can switch to the next or previous layer, go straight to a layer, or turn the pad into a number pad; out of the box the top-left button does it, tapped for the next layer and held for numbers.
+- Number mode types the keyboard's top-row number keys, so holding Shift or Ctrl on the keyboard makes combinations such as Shift+1. Holding the button that started it goes back.
 - An on-screen box shows the layer and what each button does whenever the layer changes.
 - A settings window edits layers, buttons and lighting; saved changes apply straight away.
 - The board draws its own light shows: rainbow, raindrops, comet, fire, aurora, fireworks, tree and candy cane.

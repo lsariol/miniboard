@@ -8,8 +8,10 @@ programmable buttons, with layers, lighting and light shows.
 - Each button presses a key combination, opens a program, file or web address,
   toggles a text note, or starts a light show. Held buttons can do something
   else.
-- The top-left button switches layers, each with its own colour and actions.
-  Holding it turns the pad into a number pad.
+- Layers, each with its own colour and actions. Any button can switch to the
+  next or previous layer, go straight to one, or turn the pad into a number
+  pad. Out of the box the top-left button does it: tap for the next layer,
+  hold for numbers.
 - An on-screen box shows the layer and what each button does when the layer
   changes.
 - A settings window edits everything; saved changes apply straight away.
@@ -96,6 +98,18 @@ br = { label = "Screenshot", keys = "F13", hold = { label = "Region", keys = "F1
 
 F13 to F24 are keys no keyboard has, so they make good hotkeys for other apps.
 
+Switching layers and number mode are actions too, so they can go on any button:
+
+```toml
+tl = { label = "Next layer", layer = "next", hold = { label = "123", numbers = true } }
+bm = { label = "Games", layer = "Games" }
+```
+
+`layer` takes `"next"`, `"previous"` or a layer's name. In number mode the
+buttons type 1 to 9, and holding the button that started it goes back. With
+more than one layer, every layer needs a button that switches layer, so you
+can't get stuck on one.
+
 ## Development
 
 Building MiniBoard needs:
@@ -148,7 +162,8 @@ the program, so previews on screen match the board frame for frame.
 
 ### Releases
 
-`.\package.ps1` builds the installer and update files into `.dev\releases`. It
+`.\package.ps1` builds the installer and update files into `.dev
+eleases`. It
 needs vpk, Velopack's packaging tool: install the .NET 8 SDK, then run
 `dotnet tool install -g vpk --version 1.3.39-g8d2844f`.
 

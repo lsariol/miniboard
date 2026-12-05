@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::actions;
 use crate::board::{BUTTON_COUNT, Board, EFFECT_TRY, KeyEvent, PROTOCOL_VERSION, Rgb, Writer};
-use crate::config::{self, ActionKind, Config, LAYER_BUTTON, Lighting};
+use crate::config::{self, ActionKind, Config, LayerTarget, Lighting};
 use crate::effects::ShowId;
 use crate::flash::{self, Found};
 use crate::keys::KeyCombo;
@@ -73,7 +73,8 @@ struct State {
     config: Config,
     modified: Option<SystemTime>,
     layer: usize,
-    numbers: bool,
+    /// In number mode: the button that started it, which leaves it when held.
+    numbers: Option<usize>,
     pressed: [bool; BUTTON_COUNT],
     /// Buttons whose tap waits for release, since holding them does something else.
     waiting: [Option<Waiting>; BUTTON_COUNT],
@@ -198,7 +199,7 @@ impl State {
             config,
             modified: config::modified(),
             layer: 0,
-            numbers: false,
+            numbers: None,
             pressed: [false; BUTTON_COUNT],
             waiting: [None; BUTTON_COUNT],
             effect: None,
@@ -290,13 +291,12 @@ impl State {
 
     /// Whether holding the button does something, so its tap must wait for release.
     fn has_hold(&self, button: usize) -> bool {
-        if button == LAYER_BUTTON {
-            return true;
-        }
-        !self.numbers
-            && self.config.layers[self.layer].buttons[button]
+        match self.numbers {
+            Some(exit) => button == exit,
+            None => self.config.layers[self.layer].buttons[button]
                 .as_ref()
-                .is_some_and(|b| b.hold.is_some())
+                .is_some_and(|b| b.hold.is_some()),
+        }
     }
 
     /// Runs hold actions for buttons held long enough; true when something changed.
@@ -317,25 +317,21 @@ impl State {
     }
 
     fn tap(&mut self, button: usize, layer: usize) {
-        if self.numbers {
+        if self.numbers.is_some() {
             KeyCombo::digit(DIGITS[button]).press();
-        } else if button == LAYER_BUTTON {
-            self.layer = (self.layer + 1) % self.config.layers.len();
-            if !self.config.keep_shows_running {
-                self.effect = None;
-            }
-            self.show_current();
         } else {
             self.run(button, layer, false);
         }
     }
 
     fn hold(&mut self, button: usize, layer: usize) {
-        if button == LAYER_BUTTON {
-            self.numbers = !self.numbers;
-            self.show_current();
-        } else if !self.numbers {
-            self.run(button, layer, true);
+        match self.numbers {
+            Some(exit) if button == exit => {
+                self.numbers = None;
+                self.show_current();
+            }
+            Some(_) => {}
+            None => self.run(button, layer, true),
         }
     }
 
@@ -354,6 +350,22 @@ impl State {
                 } else {
                     Some(show)
                 }
+            }
+            ActionKind::Layer(target) => {
+                let count = self.config.layers.len();
+                self.layer = match target {
+                    LayerTarget::Next => (self.layer + 1) % count,
+                    LayerTarget::Previous => (self.layer + count - 1) % count,
+                    LayerTarget::Go(to) => to.min(count - 1),
+                };
+                if !self.config.keep_shows_running {
+                    self.effect = None;
+                }
+                self.show_current();
+            }
+            ActionKind::Numbers => {
+                self.numbers = Some(button);
+                self.show_current();
             }
             _ => actions::run(&action.kind),
         }
@@ -398,9 +410,9 @@ impl State {
     }
 
     fn show_current(&self) {
-        let view = if self.numbers {
+        let view = if let Some(exit) = self.numbers {
             let mut cells: [String; BUTTON_COUNT] = DIGITS.map(|d| d.to_string());
-            cells[LAYER_BUTTON] = format!("{}\nHold: back", DIGITS[LAYER_BUTTON]);
+            cells[exit] = format!("{}\nHold: back", DIGITS[exit]);
             View::Grid {
                 title: "Numbers".into(),
                 accent: self.config.numbers_color,
@@ -414,7 +426,6 @@ impl State {
                     *cell = button.overlay_label();
                 }
             }
-            cells[LAYER_BUTTON] = "Next layer\nHold: 123".into();
             let title = format!(
                 "{}  ({}/{})",
                 layer.name,
@@ -435,21 +446,25 @@ impl State {
     fn lights(&self) -> Lights {
         let mut colors = [[0u8; 3]; BUTTON_COUNT];
         let mut show = self.effect;
-        let lit = if self.numbers {
+        let lit = if let Some(exit) = self.numbers {
             colors = [dim(self.config.numbers_color); BUTTON_COUNT];
-            colors[LAYER_BUTTON] = self.config.numbers_color;
+            colors[exit] = self.config.numbers_color;
             true
         } else {
             let layer = &self.config.layers[self.layer];
             match layer.lighting.unwrap_or(self.config.lighting) {
                 Lighting::Off => false,
                 Lighting::LayerColors => {
-                    for (color, action) in colors.iter_mut().zip(&layer.buttons) {
-                        if action.is_some() {
-                            *color = dim(layer.color);
+                    // Dim on buttons that do something; full on the way to other layers.
+                    for (color, button) in colors.iter_mut().zip(&layer.buttons) {
+                        if let Some(button) = button {
+                            *color = if button.navigates() {
+                                layer.color
+                            } else {
+                                dim(layer.color)
+                            };
                         }
                     }
-                    colors[LAYER_BUTTON] = layer.color;
                     true
                 }
                 Lighting::Solid(color) => {

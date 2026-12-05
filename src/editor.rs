@@ -30,7 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::actions::wide;
 use crate::board::{BUTTON_COUNT, Rgb};
 use crate::config::{
-    self, ActionSettings, ActionType, HOLD_MS_RANGE, LAYER_BUTTON, LayerSettings, LightingSettings,
+    self, ActionSettings, ActionType, ButtonSettings, HOLD_MS_RANGE, LayerSettings, LayerTarget,
     OVERLAY_SECONDS_RANGE, Settings,
 };
 use crate::effects;
@@ -115,6 +115,8 @@ struct Editor {
     layer: usize,
     button: usize,
     recording: Option<Part>,
+    /// A layer's name as it was when its name box was clicked, to follow a rename.
+    renaming: Option<String>,
     status: Option<(String, bool)>,
     asking_to_close: bool,
     closing: bool,
@@ -191,6 +193,7 @@ pub fn run(page: Page) -> Result<(), String> {
                 layer: 0,
                 button: 1,
                 recording: None,
+                renaming: None,
                 status: problem.map(|p| (p, true)),
                 asking_to_close: false,
                 closing: false,
@@ -302,12 +305,10 @@ impl Editor {
             }
             if ui.button("+ Add layer").clicked() {
                 let n = self.settings.layers.len();
-                self.settings.layers.push(LayerSettings {
-                    name: format!("Layer {}", n + 1),
-                    color: NEW_LAYER_COLORS[n % NEW_LAYER_COLORS.len()],
-                    lighting: LightingSettings::Default,
-                    buttons: Default::default(),
-                });
+                self.settings.layers.push(LayerSettings::new(
+                    format!("Layer {}", n + 1),
+                    NEW_LAYER_COLORS[n % NEW_LAYER_COLORS.len()],
+                ));
                 self.layer = n;
             }
         });
@@ -317,10 +318,19 @@ impl Editor {
         let count = self.settings.layers.len();
         let mut remove = false;
         let mut swap = None;
+        let mut renamed = None;
         let layer = &mut self.settings.layers[self.layer];
         ui.horizontal(|ui| {
             ui.label("Name");
-            ui.add(egui::TextEdit::singleline(&mut layer.name).desired_width(140.0));
+            let response = ui.add(egui::TextEdit::singleline(&mut layer.name).desired_width(140.0));
+            if response.gained_focus() {
+                self.renaming = Some(layer.name.clone());
+            }
+            if response.lost_focus()
+                && let Some(old) = self.renaming.take()
+            {
+                renamed = Some((old, layer.name.clone()));
+            }
             ui.add_space(8.0);
             ui.label("Colour");
             ui.color_edit_button_srgb(&mut layer.color);
@@ -346,6 +356,9 @@ impl Editor {
                 remove = true;
             }
         });
+        if let Some((old, new)) = renamed {
+            self.rename_layer_references(&old, &new);
+        }
         if let Some(other) = swap {
             self.settings.layers.swap(self.layer, other);
             self.layer = other;
@@ -353,6 +366,30 @@ impl Editor {
         if remove {
             self.settings.layers.remove(self.layer);
             self.layer = self.layer.min(self.settings.layers.len() - 1);
+        }
+    }
+
+    /// Points actions that went to layer `old` at its new name, unless another layer still
+    /// has the old one.
+    fn rename_layer_references(&mut self, old: &str, new: &str) {
+        let (old, new) = (old.trim(), new.trim());
+        let same = |name: &str| name.trim().eq_ignore_ascii_case(old);
+        if old.is_empty() || same(new) || self.settings.layers.iter().any(|l| same(&l.name)) {
+            return;
+        }
+        let actions = self
+            .settings
+            .layers
+            .iter_mut()
+            .flat_map(|l| l.buttons.iter_mut())
+            .flat_map(|b| [&mut b.tap, &mut b.hold]);
+        for action in actions {
+            if action.kind == ActionType::Layer && same(&action.value) {
+                if action.label.trim() == old {
+                    action.label = new.to_string();
+                }
+                action.value = new.to_string();
+            }
         }
     }
 
@@ -365,33 +402,26 @@ impl Editor {
             .spacing([8.0, 8.0])
             .show(ui, |ui| {
                 for (i, button) in layer.buttons.iter().enumerate() {
-                    let tile = if i == LAYER_BUTTON {
-                        let text = RichText::new("Next layer\nHold: 123").color(HINT);
-                        egui::Button::new(text)
-                            .min_size(TILE)
-                            .fill(accent.gamma_multiply(0.25))
-                            .sense(egui::Sense::hover())
+                    let text = tile_text(&button.tap, &button.hold);
+                    // Buttons that switch layer stand out in the layer's colour, as on the board.
+                    let fill = if navigates(button) {
+                        accent.gamma_multiply(0.35)
+                    } else if text.is_empty() {
+                        EMPTY
                     } else {
-                        let text = tile_text(&button.tap, &button.hold);
-                        let fill = if text.is_empty() { EMPTY } else { ASSIGNED };
-                        let stroke = if i == self.button {
-                            Stroke::new(2.0, accent)
-                        } else {
-                            Stroke::NONE
-                        };
-                        egui::Button::new(text)
-                            .min_size(TILE)
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(CornerRadius::same(8))
+                        ASSIGNED
                     };
-                    let response = ui.add_sized(TILE, tile);
-                    let response = if i == LAYER_BUTTON {
-                        response.on_hover_text("The top-left button always switches layers.")
+                    let stroke = if i == self.button {
+                        Stroke::new(2.0, accent)
                     } else {
-                        response
+                        Stroke::NONE
                     };
-                    if i != LAYER_BUTTON && response.clicked() {
+                    let tile = egui::Button::new(text)
+                        .min_size(TILE)
+                        .fill(fill)
+                        .stroke(stroke)
+                        .corner_radius(CornerRadius::same(8));
+                    if ui.add_sized(TILE, tile).clicked() {
                         clicked = Some(i);
                     }
                     if i % 3 == 2 {
@@ -419,10 +449,7 @@ impl Editor {
                                 .step_by(50.0)
                                 .suffix(" ms"),
                         )
-                        .on_hover_text(
-                            "How long a button is held for its hold action, and the \
-                             top-left button for number mode.",
-                        );
+                        .on_hover_text("How long a button is held for its hold action.");
                         ui.end_row();
                         ui.label("Layer box");
                         ui.add(
@@ -468,6 +495,12 @@ impl Editor {
         let free_key = self.free_key();
         let shows = self.settings.shows.clone();
         let show_names = effects::all_names(&shows);
+        let layer_names: Vec<String> = self
+            .settings
+            .layers
+            .iter()
+            .map(|l| l.name.clone())
+            .collect();
         let recording = self.recording == Some(part);
         let mut start_recording = false;
         let button = &mut self.settings.layers[self.layer].buttons[self.button];
@@ -487,8 +520,17 @@ impl Editor {
                 }
             });
         if action.kind != before {
-            action.value.clear();
-            action.label.clear();
+            // Layer switching and number mode work straight away; the others need a value.
+            let ready = matches!(action.kind, ActionType::Layer | ActionType::Numbers);
+            action.value = match action.kind {
+                ActionType::Layer => config::NEXT_LAYER.into(),
+                _ => String::new(),
+            };
+            action.label = if ready {
+                suggested_label(action.kind, &action.value)
+            } else {
+                String::new()
+            };
         }
         if action.kind == ActionType::Nothing {
             return;
@@ -566,6 +608,27 @@ impl Editor {
                         }
                     });
             }
+            ActionType::Layer => {
+                egui::ComboBox::from_id_salt(("layer", id))
+                    .width(240.0)
+                    .selected_text(LayerTarget::title(&action.value))
+                    .show_ui(ui, |ui| {
+                        for choice in LayerTarget::choices(&layer_names) {
+                            let title = LayerTarget::title(&choice);
+                            ui.selectable_value(&mut action.value, choice, title);
+                        }
+                    });
+            }
+            ActionType::Numbers => {
+                ui.label(
+                    RichText::new(
+                        "The buttons type 1 to 9, laid out like a number pad. Hold this \
+                         button again to leave.",
+                    )
+                    .small()
+                    .color(HINT),
+                );
+            }
             ActionType::Nothing => {}
         }
         // A label to start from; it is easy to change.
@@ -584,7 +647,7 @@ impl Editor {
                     .desired_width(200.0),
             );
         });
-        if let Err(e) = action.check(&shows) {
+        if let Err(e) = action.check(&shows, &layer_names) {
             ui.label(RichText::new(capitalise(&e)).small().color(ERROR));
         }
 
@@ -830,8 +893,20 @@ fn suggested_label(kind: ActionType, value: &str) -> String {
                 .to_string()
         }
         ActionType::Effect => show_title(value),
+        ActionType::Layer => match LayerTarget::title(value).strip_prefix("Go to ") {
+            Some(name) => name.to_string(),
+            None => LayerTarget::title(value),
+        },
+        ActionType::Numbers => "123".into(),
         _ => value.to_string(),
     }
+}
+
+/// Whether the button switches layer or starts number mode.
+fn navigates(button: &ButtonSettings) -> bool {
+    [&button.tap, &button.hold]
+        .iter()
+        .any(|a| matches!(a.kind, ActionType::Layer | ActionType::Numbers))
 }
 
 fn title_case(text: &str) -> String {

@@ -18,8 +18,8 @@ use crate::log;
 pub fn run(kind: &ActionKind) {
     match kind {
         ActionKind::Keys(combo) => combo.press(),
-        // Light shows belong to the controller, which owns the LEDs.
-        ActionKind::Show(_) => {}
+        // Light shows, layers and number mode belong to the controller.
+        ActionKind::Show(_) | ActionKind::Layer(_) | ActionKind::Numbers => {}
         ActionKind::Run(target) => open(target),
         ActionKind::Note(path) => {
             // Saving and closing waits on the note's window, so keep it off the board's thread.

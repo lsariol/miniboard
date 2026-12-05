@@ -16,20 +16,21 @@ use crate::effects::{self, RESERVED_NAMES, ShowId};
 use crate::keys::KeyCombo;
 use crate::lightshow::{FileShow, Show};
 
-/// Button names in the settings file, by position; "tl" is the layer button.
+/// Button names in the settings file, by position.
 pub const BUTTON_NAMES: [&str; BUTTON_COUNT] =
     ["tl", "tm", "tr", "ml", "mm", "mr", "bl", "bm", "br"];
+/// The button that switches layers in a layer that doesn't say otherwise.
 pub const LAYER_BUTTON: usize = 0;
+/// The words `layer = ` takes besides a layer's name.
+pub const NEXT_LAYER: &str = "next";
+const PREVIOUS_LAYER: &str = "previous";
 pub const HOLD_MS_RANGE: std::ops::RangeInclusive<u64> = 150..=3000;
 pub const OVERLAY_SECONDS_RANGE: std::ops::RangeInclusive<f32> = 0.5..=60.0;
 
 const HEADER: &str = r#"# MiniBoard settings. Saving this file applies the changes right away. They can
 # also be changed in the settings window: right-click the tray icon, Settings.
 #
-# The top-left button switches layers: tap it for the next layer, hold it for
-# number mode, and hold it again to go back.
-#
-# The other buttons are named by row and column:
+# The buttons are named by row and column:
 #   tl  tm  tr      t = top,  m = middle, b = bottom
 #   ml  mm  mr      l = left, m = middle, r = right
 #   bl  bm  br
@@ -39,6 +40,14 @@ const HEADER: &str = r#"# MiniBoard settings. Saving this file applies the chang
 #   tm = { label = "Calculator", run = "calc.exe" }        opens a program, file or web address
 #   tm = { label = "Quick note", note = 'C:\notes.txt' }   opens a text file, or saves and closes it
 #   tm = { label = "Rainbow", effect = "rainbow" }         starts a light show; press again to stop
+#   tl = { label = "Next layer", layer = "next" }          switches layer: "next", "previous" or a
+#                                                          layer's name
+#   tl = { label = "123", numbers = true }                 number mode: the buttons type 1 to 9,
+#                                                          and holding this button leaves it
+#
+# With more than one layer, every layer needs a button that switches layer. A
+# layer without a tl line gets the usual one: tap for the next layer, hold for
+# number mode. tl = {} leaves the button empty.
 #
 # A button can do something else when held for hold_ms:
 #   tm = { label = "Screenshot", keys = "F13", hold = { label = "Region", keys = "F16" } }
@@ -123,6 +132,8 @@ struct FileLayer {
     /// Older files' way to keep a layer dark.
     lights: Option<bool>,
     lighting: Option<FileLighting>,
+    /// Missing in older files, where the top-left button always switched layers.
+    tl: Option<FileButton>,
     tm: Option<FileButton>,
     tr: Option<FileButton>,
     ml: Option<FileButton>,
@@ -141,6 +152,8 @@ struct FileButton {
     run: Option<String>,
     note: Option<String>,
     effect: Option<String>,
+    layer: Option<String>,
+    numbers: Option<bool>,
     hold: Option<FileAction>,
 }
 
@@ -152,6 +165,8 @@ struct FileAction {
     run: Option<String>,
     note: Option<String>,
     effect: Option<String>,
+    layer: Option<String>,
+    numbers: Option<bool>,
 }
 
 /// A name ("off", "layer colours", a show) or a colour.
@@ -197,8 +212,22 @@ pub struct LayerSettings {
     pub name: String,
     pub color: Rgb,
     pub lighting: LightingSettings,
-    /// Indexed by button; the layer button's entry stays empty.
+    /// Indexed by button.
     pub buttons: [ButtonSettings; BUTTON_COUNT],
+}
+
+impl LayerSettings {
+    /// A new layer, with the usual layer switching on the top-left button.
+    pub fn new(name: String, color: Rgb) -> LayerSettings {
+        let mut buttons: [ButtonSettings; BUTTON_COUNT] = Default::default();
+        buttons[LAYER_BUTTON] = ButtonSettings::layer_switch();
+        LayerSettings {
+            name,
+            color,
+            lighting: LightingSettings::Default,
+            buttons,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -207,11 +236,30 @@ pub struct ButtonSettings {
     pub hold: ActionSettings,
 }
 
+impl ButtonSettings {
+    /// What the top-left button has always done: tap for the next layer, hold for numbers.
+    pub fn layer_switch() -> ButtonSettings {
+        ButtonSettings {
+            tap: ActionSettings {
+                label: "Next layer".into(),
+                kind: ActionType::Layer,
+                value: NEXT_LAYER.into(),
+            },
+            hold: ActionSettings {
+                label: "123".into(),
+                kind: ActionType::Numbers,
+                value: String::new(),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ActionSettings {
     pub label: String,
     pub kind: ActionType,
-    /// The keys, program, note path or light show name, as written in the file.
+    /// The keys, program, note path, light show or layer, as written in the file; empty
+    /// for number mode.
     pub value: String,
 }
 
@@ -273,15 +321,19 @@ pub enum ActionType {
     Run,
     Note,
     Effect,
+    Layer,
+    Numbers,
 }
 
 impl ActionType {
-    pub const ALL: [ActionType; 5] = [
+    pub const ALL: [ActionType; 7] = [
         ActionType::Nothing,
         ActionType::Keys,
         ActionType::Run,
         ActionType::Note,
         ActionType::Effect,
+        ActionType::Layer,
+        ActionType::Numbers,
     ];
 
     pub fn title(self) -> &'static str {
@@ -291,6 +343,8 @@ impl ActionType {
             ActionType::Run => "Open a program or file",
             ActionType::Note => "Quick note",
             ActionType::Effect => "Light show",
+            ActionType::Layer => "Switch layer",
+            ActionType::Numbers => "Number mode",
         }
     }
 
@@ -302,6 +356,57 @@ impl ActionType {
             ActionType::Run => "run",
             ActionType::Note => "note",
             ActionType::Effect => "effect",
+            ActionType::Layer => "layer",
+            ActionType::Numbers => "numbers",
+        }
+    }
+}
+
+/// Where a switch-layer action goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerTarget {
+    Next,
+    Previous,
+    /// A layer by its place in the list.
+    Go(usize),
+}
+
+impl LayerTarget {
+    /// The choices for `layer = `: next, previous, then each layer by name.
+    pub fn choices(layers: &[String]) -> Vec<String> {
+        let mut out = vec![NEXT_LAYER.to_string(), PREVIOUS_LAYER.to_string()];
+        out.extend(layers.iter().map(|name| name.trim().to_string()));
+        out
+    }
+
+    /// A choice as the settings window shows it.
+    pub fn title(value: &str) -> String {
+        match value.trim().to_ascii_lowercase().as_str() {
+            NEXT_LAYER => "Next layer".into(),
+            PREVIOUS_LAYER => "Previous layer".into(),
+            _ => format!("Go to {}", value.trim()),
+        }
+    }
+
+    fn find(value: &str, layers: &[String]) -> Result<LayerTarget, String> {
+        let value = value.trim();
+        match value.to_ascii_lowercase().as_str() {
+            NEXT_LAYER => return Ok(LayerTarget::Next),
+            PREVIOUS_LAYER => return Ok(LayerTarget::Previous),
+            _ => {}
+        }
+        let mut found = layers
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| name.trim().eq_ignore_ascii_case(value));
+        match (found.next(), found.next()) {
+            (Some((i, _)), None) => Ok(LayerTarget::Go(i)),
+            (Some(_), Some(_)) => Err(format!(
+                "two layers are called \"{value}\". Give each its own name."
+            )),
+            (None, _) => Err(format!(
+                "there's no layer called \"{value}\". Use \"next\", \"previous\" or a layer's name."
+            )),
         }
     }
 }
@@ -332,11 +437,14 @@ impl Settings {
                 (Some(false), None) => LightingSettings::Off,
                 (_, lighting) => LightingSettings::from_file(lighting, LightingSettings::Default),
             };
+            let mut buttons: [ButtonSettings; BUTTON_COUNT] = Default::default();
+            if layer.tl.is_none() {
+                buttons[LAYER_BUTTON] = ButtonSettings::layer_switch();
+            }
             let file_buttons = [
-                None, layer.tm, layer.tr, layer.ml, layer.mm, layer.mr, layer.bl, layer.bm,
+                layer.tl, layer.tm, layer.tr, layer.ml, layer.mm, layer.mr, layer.bl, layer.bm,
                 layer.br,
             ];
-            let mut buttons: [ButtonSettings; BUTTON_COUNT] = Default::default();
             for (i, button) in file_buttons.into_iter().enumerate() {
                 let Some(button) = button else { continue };
                 let at = |e: String| {
@@ -351,6 +459,8 @@ impl Settings {
                     run: button.run,
                     note: button.note,
                     effect: button.effect,
+                    layer: button.layer,
+                    numbers: button.numbers,
                 };
                 buttons[i].tap = action_settings(tap).map_err(at)?;
                 if let Some(hold) = button.hold {
@@ -390,10 +500,19 @@ impl Settings {
             Ok(None) => return Err("Settings: the board's lighting can't be \"default\".".into()),
             Err(e) => return Err(format!("Settings: lighting: {e}")),
         };
+        let names: Vec<String> = self.layers.iter().map(|l| l.name.clone()).collect();
         let mut layers = Vec::new();
         for layer in &self.layers {
+            let name = layer.name.trim().to_ascii_lowercase();
+            if name == NEXT_LAYER || name == PREVIOUS_LAYER {
+                return Err(format!(
+                    "Settings: a layer can't be called \"{}\", since switching to it would mean \
+                     the {name} layer. Rename it.",
+                    layer.name.trim()
+                ));
+            }
             let mut buttons: [Option<Button>; BUTTON_COUNT] = Default::default();
-            for (i, button) in layer.buttons.iter().enumerate().skip(1) {
+            for (i, button) in layer.buttons.iter().enumerate() {
                 let at = |part: &str, e: String| {
                     format!(
                         "Settings: layer \"{}\", button {}{part}: {e}",
@@ -406,14 +525,28 @@ impl Settings {
                         kind,
                     })
                 };
-                let tap = action(&button.tap, button.tap.check(shows).map_err(|e| at("", e))?);
+                let tap = action(
+                    &button.tap,
+                    button.tap.check(shows, &names).map_err(|e| at("", e))?,
+                );
                 let hold = action(
                     &button.hold,
-                    button.hold.check(shows).map_err(|e| at(" (hold)", e))?,
+                    button
+                        .hold
+                        .check(shows, &names)
+                        .map_err(|e| at(" (hold)", e))?,
                 );
                 if tap.is_some() || hold.is_some() {
                     buttons[i] = Some(Button { tap, hold });
                 }
+            }
+            let switches = buttons.iter().flatten().any(Button::switches_layer);
+            if self.layers.len() > 1 && !switches {
+                return Err(format!(
+                    "Settings: layer \"{}\" has no button that switches layer, so you couldn't \
+                     leave it. Give one of its buttons a Switch layer action.",
+                    layer.name.trim()
+                ));
             }
             let lighting = layer
                 .lighting
@@ -467,7 +600,7 @@ impl Settings {
             if let Some(lighting) = layer.lighting.to_toml() {
                 let _ = writeln!(out, "lighting = {lighting}");
             }
-            for (i, button) in layer.buttons.iter().enumerate().skip(1) {
+            for (i, button) in layer.buttons.iter().enumerate() {
                 let mut fields = Vec::new();
                 if button.tap.kind != ActionType::Nothing {
                     fields.push(action_fields(&button.tap));
@@ -477,6 +610,9 @@ impl Settings {
                 }
                 if !fields.is_empty() {
                     let _ = writeln!(out, "{} = {{ {} }}", BUTTON_NAMES[i], fields.join(", "));
+                } else if i == LAYER_BUTTON {
+                    // Left out, it would read back as the usual layer switching.
+                    let _ = writeln!(out, "{} = {{}}", BUTTON_NAMES[i]);
                 }
             }
         }
@@ -523,13 +659,14 @@ pub fn check_show_name(name: &str, others: &[Show]) -> Result<(), String> {
 }
 
 impl ActionSettings {
-    /// The action this describes, None for nothing, or what is wrong with it.
-    pub fn check(&self, shows: &[Show]) -> Result<Option<ActionKind>, String> {
-        if self.kind == ActionType::Nothing {
-            return Ok(None);
-        }
-        if self.label.trim().is_empty() {
-            return Err("give it a label.".into());
+    /// The action this describes, None for nothing, or what is wrong with it. `layers` are
+    /// the layers' names, in order.
+    pub fn check(&self, shows: &[Show], layers: &[String]) -> Result<Option<ActionKind>, String> {
+        match self.kind {
+            ActionType::Nothing => return Ok(None),
+            _ if self.label.trim().is_empty() => return Err("give it a label.".into()),
+            ActionType::Numbers => return Ok(Some(ActionKind::Numbers)),
+            _ => {}
         }
         let value = self.value.trim();
         if value.is_empty() {
@@ -537,6 +674,7 @@ impl ActionSettings {
                 ActionType::Keys => "choose the keys to press.",
                 ActionType::Run => "choose a program, file or web address.",
                 ActionType::Note => "choose a text file.",
+                ActionType::Layer => "choose the layer to switch to.",
                 _ => "choose a light show.",
             }
             .into());
@@ -545,22 +683,42 @@ impl ActionSettings {
             ActionType::Keys => ActionKind::Keys(KeyCombo::parse(value)?),
             ActionType::Run => ActionKind::Run(expand_env(value)),
             ActionType::Note => ActionKind::Note(PathBuf::from(expand_env(value))),
+            ActionType::Layer => ActionKind::Layer(LayerTarget::find(value, layers)?),
             _ => ActionKind::Show(ShowId::find(value, shows)?),
         }))
     }
 }
 
 fn action_settings(action: FileAction) -> Result<ActionSettings, String> {
-    let (kind, value) = match (action.keys, action.run, action.note, action.effect) {
-        (None, None, None, None) => (ActionType::Nothing, String::new()),
-        (Some(v), None, None, None) => (ActionType::Keys, v),
-        (None, Some(v), None, None) => (ActionType::Run, v),
-        (None, None, Some(v), None) => (ActionType::Note, v),
-        (None, None, None, Some(v)) => (ActionType::Effect, v),
-        _ => return Err("give only one of keys, run, note or effect.".into()),
+    let numbers = match action.numbers {
+        Some(true) => Some(String::new()),
+        Some(false) => {
+            return Err("numbers can only be true; leave it out for no number mode.".into());
+        }
+        None => None,
+    };
+    let given = [
+        (ActionType::Keys, action.keys),
+        (ActionType::Run, action.run),
+        (ActionType::Note, action.note),
+        (ActionType::Effect, action.effect),
+        (ActionType::Layer, action.layer),
+        (ActionType::Numbers, numbers),
+    ];
+    let mut given = given
+        .into_iter()
+        .filter_map(|(kind, value)| value.map(|v| (kind, v)));
+    let (kind, value) = match (given.next(), given.next()) {
+        (None, _) => (ActionType::Nothing, String::new()),
+        (Some(one), None) => one,
+        (Some(_), Some(_)) => {
+            return Err("give only one of keys, run, note, effect, layer or numbers.".into());
+        }
     };
     if kind == ActionType::Nothing && action.label.is_some() {
-        return Err("a label needs keys, run, note or effect to go with it.".into());
+        return Err(
+            "a label needs keys, run, note, effect, layer or numbers to go with it.".into(),
+        );
     }
     Ok(ActionSettings {
         label: action.label.unwrap_or_default(),
@@ -570,6 +728,9 @@ fn action_settings(action: FileAction) -> Result<ActionSettings, String> {
 }
 
 fn action_fields(action: &ActionSettings) -> String {
+    if action.kind == ActionType::Numbers {
+        return format!("label = {}, numbers = true", quote(action.label.trim()));
+    }
     format!(
         "label = {}, {} = {}",
         quote(action.label.trim()),
@@ -630,7 +791,7 @@ pub struct Layer {
     pub color: Rgb,
     /// None uses the board's lighting.
     pub lighting: Option<Lighting>,
-    /// Indexed by button; the layer button (0) never has one.
+    /// Indexed by button.
     pub buttons: [Option<Button>; BUTTON_COUNT],
 }
 
@@ -651,9 +812,29 @@ pub enum ActionKind {
     Note(PathBuf),
     /// Starts a light show, or stops it when it is running.
     Show(ShowId),
+    Layer(LayerTarget),
+    /// Turns the buttons into digits until the same button is held again.
+    Numbers,
 }
 
 impl Button {
+    /// Whether its tap or hold switches layer.
+    pub fn switches_layer(&self) -> bool {
+        [&self.tap, &self.hold]
+            .into_iter()
+            .flatten()
+            .any(|a| matches!(a.kind, ActionKind::Layer(_)))
+    }
+
+    /// Whether its tap or hold switches layer or starts number mode; these buttons are lit
+    /// brighter, as the way around the layers.
+    pub fn navigates(&self) -> bool {
+        [&self.tap, &self.hold]
+            .into_iter()
+            .flatten()
+            .any(|a| matches!(a.kind, ActionKind::Layer(_) | ActionKind::Numbers))
+    }
+
     /// The text in the layer box: the tap label, then the hold label on its own line.
     pub fn overlay_label(&self) -> String {
         let tap = self.tap.as_ref().map(|a| a.label.as_str()).unwrap_or("");
@@ -768,7 +949,72 @@ mod tests {
         assert_eq!(config.layers.len(), 3);
         let screenshot = config.layers[0].buttons[8].as_ref().unwrap();
         assert!(screenshot.tap.is_some() && screenshot.hold.is_some());
-        assert!(config.layers[0].buttons[0].is_none());
+        // The default settings have no tl lines, so every layer gets the usual switching.
+        let top_left = config.layers[0].buttons[LAYER_BUTTON].as_ref().unwrap();
+        assert!(matches!(
+            top_left.tap.as_ref().unwrap().kind,
+            ActionKind::Layer(LayerTarget::Next)
+        ));
+        assert!(matches!(
+            top_left.hold.as_ref().unwrap().kind,
+            ActionKind::Numbers
+        ));
+    }
+
+    #[test]
+    fn layer_switching_can_move_and_round_trips() {
+        let text = "[[layers]]\nname = \"A\"\ncolor = [1, 2, 3]\ntl = {}\n\
+                    br = { label = \"Next\", layer = \"next\", hold = { label = \"Pad\", numbers = true } }\n\
+                    [[layers]]\nname = \"B\"\ncolor = [1, 2, 3]\n\
+                    tm = { label = \"Back\", layer = \"a\" }\n";
+        let settings = Settings::from_text(text).unwrap();
+        // "tl = {}" keeps it empty; B has no tl line, so it gets the usual switching.
+        assert_eq!(settings.layers[0].buttons[0], ButtonSettings::default());
+        assert_eq!(
+            settings.layers[1].buttons[0],
+            ButtonSettings::layer_switch()
+        );
+        let config = settings.to_config().unwrap();
+        let back = config.layers[1].buttons[1].as_ref().unwrap();
+        assert!(matches!(
+            back.tap.as_ref().unwrap().kind,
+            ActionKind::Layer(LayerTarget::Go(0))
+        ));
+        let saved = settings.to_toml();
+        assert!(saved.contains("tl = {}"));
+        assert!(saved.contains("numbers = true"));
+        assert_eq!(Settings::from_text(&saved).unwrap(), settings);
+    }
+
+    #[test]
+    fn every_layer_needs_a_way_out() {
+        let text = "[[layers]]\nname = \"A\"\ncolor = [1, 2, 3]\ntl = {}\n\
+                    [[layers]]\nname = \"B\"\ncolor = [1, 2, 3]\n";
+        assert!(
+            parse(text)
+                .err()
+                .unwrap()
+                .contains("layer \"A\" has no button")
+        );
+        // With one layer there is nowhere to go, so nothing is needed.
+        let one = "[[layers]]\nname = \"A\"\ncolor = [1, 2, 3]\ntl = {}\n";
+        assert!(parse(one).is_ok());
+    }
+
+    #[test]
+    fn layer_names_are_checked() {
+        let missing =
+            "[[layers]]\nname = \"A\"\ncolor = [1, 2, 3]\ntm = { label = \"x\", layer = \"Z\" }\n";
+        assert!(
+            parse(missing)
+                .err()
+                .unwrap()
+                .contains("no layer called \"Z\"")
+        );
+        let reserved = "[[layers]]\nname = \"Next\"\ncolor = [1, 2, 3]\n";
+        assert!(parse(reserved).err().unwrap().contains("can't be called"));
+        let off = "[[layers]]\nname = \"A\"\ncolor = [1, 2, 3]\ntm = { label = \"x\", numbers = false }\n";
+        assert!(parse(off).is_err());
     }
 
     #[test]
@@ -814,7 +1060,7 @@ mod tests {
     #[test]
     fn rejects_unknown_button_names() {
         let text =
-            "[[layers]]\nname = \"A\"\ncolor = [1, 2, 3]\ntl = { label = \"x\", keys = \"F13\" }\n";
+            "[[layers]]\nname = \"A\"\ncolor = [1, 2, 3]\nzz = { label = \"x\", keys = \"F13\" }\n";
         assert!(parse(text).is_err());
     }
 
