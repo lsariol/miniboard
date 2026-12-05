@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use hidapi::{HidApi, HidDevice};
 
 use crate::lightshow::SHOW_SIZE;
+use crate::log;
 
 pub const VENDOR_ID: u16 = 0x20A0;
 pub const PRODUCT_ID: u16 = 0x422D;
@@ -28,6 +29,14 @@ pub const EFFECT_SLOT_FIRST: u8 = 0x10;
 const TRY_SLOT: u8 = 0xFF;
 const SHOW_CHUNK: usize = 5;
 const REPLY_TIMEOUT: Duration = Duration::from_millis(600);
+/// The pauses before sending a failed message again. The board's software USB loses a
+/// packet now and then; the retries end well before the board's 3-second wait for a
+/// message, after which it drops off USB and comes back.
+const RETRY_WAITS: [Duration; 3] = [
+    Duration::from_millis(50),
+    Duration::from_millis(200),
+    Duration::from_millis(500),
+];
 
 const MSG_HELLO: u8 = 0x01;
 const MSG_STATE: u8 = 0x03;
@@ -256,10 +265,27 @@ impl Writer {
         // Windows expects the report ID first; Raw HID has none, so it is 0.
         let mut buf = [0u8; MESSAGE_SIZE + 1];
         buf[1..].copy_from_slice(message);
-        self.device
-            .write(&buf)
-            .map(|_| ())
-            .map_err(|e| format!("USB: writing to MiniBoard failed ({e})."))
+        let Err(first) = self.device.write(&buf) else {
+            return Ok(());
+        };
+        let mut last = first.to_string();
+        for (attempt, wait) in RETRY_WAITS.iter().enumerate() {
+            std::thread::sleep(*wait);
+            match self.device.write(&buf) {
+                Ok(_) => {
+                    log::warn(&format!(
+                        "USB: writing to MiniBoard failed ({first}); retry {} worked.",
+                        attempt + 1
+                    ));
+                    return Ok(());
+                }
+                Err(e) => last = e.to_string(),
+            }
+        }
+        Err(format!(
+            "USB: writing to MiniBoard failed ({first}), and {} retries failed too ({last}).",
+            RETRY_WAITS.len()
+        ))
     }
 }
 

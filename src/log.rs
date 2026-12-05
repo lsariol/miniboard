@@ -13,6 +13,10 @@ pub fn info(message: &str) {
     write("info", message);
 }
 
+pub fn warn(message: &str) {
+    write("warn", message);
+}
+
 pub fn error(message: &str) {
     write("error", message);
 }
