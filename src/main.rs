@@ -4,7 +4,7 @@
 
 use std::process::ExitCode;
 
-use miniboard::{actions, board, config, controller, editor, log, overlay, tray};
+use miniboard::{actions, board, config, controller, editor, log, overlay, tray, updates};
 
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
@@ -12,7 +12,10 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 
 const USAGE: &str = "Usage: miniboard [run | settings [firmware] | quit | bootloader | help]";
 
-const HELP: &str = "MiniBoard runs actions for the MiniBoard macro pad.
+const HELP: &str = concat!(
+    "MiniBoard ",
+    env!("CARGO_PKG_VERSION"),
+    " runs actions for the MiniBoard macro pad.
 
 Usage: miniboard [command]
 
@@ -26,9 +29,12 @@ Commands:
   help         Show this help
 
 Settings:  %AppData%\\MiniBoard\\config.toml (saved changes apply right away)
-Log:       %AppData%\\MiniBoard\\miniboard.log";
+Log:       %AppData%\\MiniBoard\\miniboard.log"
+);
 
 fn main() -> ExitCode {
+    // The installer starts the program with its own arguments; those end here.
+    updates::hooks();
     // Without a console of its own, print to the terminal it was started from, if any.
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     // With no console, a crash would vanish without a trace; keep it in the log.
@@ -74,6 +80,8 @@ fn run() -> Result<(), String> {
     tray::create()?;
     std::thread::spawn(controller::run);
     log::info("Started.");
+    updates::announce();
+    updates::start();
     overlay::message_loop();
     tray::remove();
     // Without this the board would wait 3 seconds, then reconnect, before showing it's offline.

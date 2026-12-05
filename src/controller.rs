@@ -33,6 +33,16 @@ const WHITE: Rgb = [255, 255, 255];
 
 /// Set by the tray icon to see the current layer again.
 static SHOW_LAYER: AtomicBool = AtomicBool::new(false);
+/// When a button was last pressed, so an update never restarts MiniBoard mid-use.
+static LAST_PRESS: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// How long since a button was last pressed; Duration::MAX if none has been.
+pub fn idle_for() -> Duration {
+    LAST_PRESS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .map_or(Duration::MAX, |last| last.elapsed())
+}
 
 /// Set when the program is closing, so nothing is sent after the goodbye.
 pub static QUITTING: AtomicBool = AtomicBool::new(false);
@@ -260,6 +270,7 @@ impl State {
         let button = event.button;
         self.pressed[button] = event.pressed;
         if event.pressed {
+            *LAST_PRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             if self.has_hold(button) {
                 // A tap or a hold: decided by how long it stays down.
                 self.waiting[button] = Some(Waiting {

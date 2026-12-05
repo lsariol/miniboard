@@ -11,4 +11,6 @@ pub mod keys;
 pub mod lightshow;
 pub mod log;
 pub mod overlay;
+pub mod startup;
 pub mod tray;
+pub mod updates;

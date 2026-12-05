@@ -12,16 +12,16 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, FindWindowW,
-    GetCursorPos, GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_SEPARATOR,
-    MF_STRING, PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
-    SendMessageW, SetForegroundWindow, SetMenuDefaultItem, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_COPYDATA, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-    WNDCLASSW, WS_POPUP,
+    GetCursorPos, GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_CHECKED,
+    MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
+    SM_CYSMICON, SendMessageW, SetForegroundWindow, SetMenuDefaultItem, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_COPYDATA, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WNDCLASSW, WS_POPUP,
 };
 
 use crate::actions::{self, wide};
 use crate::lightshow::SHOW_SIZE;
-use crate::{config, controller, log, overlay};
+use crate::{config, controller, log, overlay, startup};
 
 const CLASS: &str = "MiniBoardTray";
 const WM_TRAY: u32 = WM_APP + 2;
@@ -35,6 +35,7 @@ const MENU_LOG: usize = 3;
 const MENU_QUIT: usize = 4;
 const MENU_SETTINGS_FILE: usize = 5;
 const MENU_FIRMWARE: usize = 6;
+const MENU_STARTUP: usize = 7;
 // Marks the settings window's "try this show" message: a show's bytes, or none to stop.
 const TRY_SHOW_MESSAGE: usize = 0x4D42_5452;
 
@@ -211,6 +212,17 @@ fn menu(window: HWND) {
             MENU_FIRMWARE,
             wide("Flash firmware…").as_ptr(),
         );
+        let startup_flags = if startup::enabled() {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        AppendMenuW(
+            menu,
+            startup_flags,
+            MENU_STARTUP,
+            wide("Start with Windows").as_ptr(),
+        );
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(menu, MF_STRING, MENU_QUIT, wide("Quit").as_ptr());
         SetMenuDefaultItem(menu, MENU_LAYER as u32, 0);
@@ -237,6 +249,11 @@ fn menu(window: HWND) {
         MENU_SETTINGS_FILE => actions::open_text(&config::path()),
         MENU_FIRMWARE => open_settings_window(Some("firmware")),
         MENU_LOG => actions::open_text(&log::path()),
+        MENU_STARTUP => {
+            if let Err(e) = startup::set(!startup::enabled()) {
+                log::error(&e);
+            }
+        }
         MENU_QUIT => overlay::close(),
         _ => {}
     }

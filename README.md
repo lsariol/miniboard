@@ -16,6 +16,7 @@ programmable buttons, with layers, lighting and light shows.
 - The board draws its own light shows. New ones are built from stacked effects,
   previewed on screen, stored on the board and shared as `.mbshow` files.
 - The settings window flashes the firmware, so no other flashing tool is needed.
+- It updates itself, and waits until the pad hasn't been used for a while.
 
 ## Hardware
 
@@ -29,24 +30,18 @@ put back. A flash that fails can always be tried again.
 
 ## Requirements
 
-- Windows 10 or 11
-- [Rust](https://rustup.rs/) (stable, with the MSVC toolchain)
-- Visual Studio Build Tools with the "Desktop development with C++" workload,
-  which includes the Windows SDK
-- [Docker](https://www.docker.com/), only to rebuild the firmware
+- Windows 10 or 11, 64-bit
 
 ## Getting started
 
-Build and install the program, in PowerShell from the repository's folder:
+Download `MiniBoard-win-Setup.exe` from the newest
+[release](https://github.com/lsariol/miniboard/releases/latest) and run it. It
+installs MiniBoard for your user only, without administrator rights, starts it,
+and starts it again whenever you sign in. Its icon appears in the notification
+area.
 
-```powershell
-.\install.ps1
-```
-
-It installs `miniboard.exe` to `%LOCALAPPDATA%\Programs\MiniBoard` and starts
-it; its icon appears in the notification area. Run the script again after any
-change: it stops the running copy first. To start MiniBoard when you sign in,
-put a shortcut to it in your Startup folder (`shell:startup`).
+The installer isn't code-signed yet, so Windows may say "Windows protected your
+PC". Choose **More info**, then **Run anyway**.
 
 To put the firmware on a new board:
 
@@ -59,6 +54,20 @@ To put the firmware on a new board:
 Later firmware updates need no button: the Firmware page restarts the board
 into flashing mode by itself, and MiniBoard opens the page when the program
 needs a newer firmware.
+
+### Updates
+
+MiniBoard checks for a new release a minute after it starts and every six hours
+after that, and downloads it in the background. It installs the update and
+restarts once no button has been pressed for 10 minutes and the settings window
+is closed, then shows which version it's on. `miniboard help` shows the version
+too.
+
+### Start with Windows and uninstalling
+
+**Start with Windows** in the tray icon's menu turns starting at sign-in on or
+off. MiniBoard is uninstalled from Windows' Settings, Apps, Installed apps. Your
+settings in `%AppData%\MiniBoard` are kept.
 
 ### Commands
 
@@ -89,9 +98,30 @@ F13 to F24 are keys no keyboard has, so they make good hotkeys for other apps.
 
 ## Development
 
+Building MiniBoard needs:
+
+- [Rust](https://rustup.rs/), with the MSVC toolchain; `rust-toolchain.toml`
+  picks the version
+- Visual Studio Build Tools with the "Desktop development with C++" workload,
+  which includes the Windows SDK
+- [Docker](https://www.docker.com/), only to rebuild the firmware
+
+To build and install it from source, in PowerShell from the repository's
+folder:
+
+```powershell
+.\install.ps1
+```
+
+It installs `miniboard.exe` to `%LOCALAPPDATA%\Programs\MiniBoard` and starts
+it, stopping a running copy first. A copy built this way doesn't update itself
+or start with Windows unless **Start with Windows** is turned on in its menu.
+
+The checks:
+
 ```powershell
 cargo fmt --check
-cargo clippy --all-targets
+cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
@@ -115,6 +145,25 @@ minutes. The result, `firmware\build\miniboard_raw.hex`, is built into
 
 The light show player, `lightshow.c`, is compiled into both the firmware and
 the program, so previews on screen match the board frame for frame.
+
+### Releases
+
+`.\package.ps1` builds the installer and update files into `.dev\releases`. It
+needs vpk, Velopack's packaging tool: install the .NET 8 SDK, then run
+`dotnet tool install -g vpk --version 1.3.39-g8d2844f`.
+
+To publish a version, set it in `Cargo.toml`, add its section to
+`CHANGELOG.md`, commit, then tag and push the tag:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The release workflow checks that the tag matches `Cargo.toml`, runs the checks,
+builds on GitHub's Windows machines and publishes the GitHub Release, with the
+CHANGELOG section as its notes. Installed copies find it within six hours. A tag
+such as `v0.2.0-rc.1` makes a pre-release, which installed copies ignore.
 
 ## License
 
