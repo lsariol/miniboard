@@ -12,9 +12,17 @@
 //! hello and flashing-mode messages use the interrupt endpoint, since every firmware
 //! version understands them there.
 
+use std::ffi::CStr;
 use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice};
+use windows_sys::Win32::Devices::HumanInterfaceDevice::HidD_SetOutputReport;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileA, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
 
 use crate::lightshow::SHOW_SIZE;
 use crate::log;
@@ -76,6 +84,7 @@ pub struct Reader {
 
 pub struct Writer {
     device: HidDevice,
+    output: OutputHandle,
     leds_sent: [Option<Rgb>; BUTTON_COUNT],
 }
 
@@ -107,6 +116,7 @@ impl Board {
             },
             writer: Writer {
                 device: open()?,
+                output: OutputHandle::open(info.path())?,
                 leds_sent: [None; BUTTON_COUNT],
             },
         })
@@ -271,13 +281,13 @@ impl Writer {
     /// Sends a message over the control endpoint, trying again if it fails.
     fn send(&self, message: &Message) -> Result<(), String> {
         let buf = report(message);
-        let Err(first) = self.device.send_output_report(&buf) else {
+        let Err(first) = self.output.send(&buf) else {
             return Ok(());
         };
         let mut last = first.to_string();
         for (attempt, wait) in RETRY_WAITS.iter().enumerate() {
             std::thread::sleep(*wait);
-            match self.device.send_output_report(&buf) {
+            match self.output.send(&buf) {
                 Ok(()) => {
                     log::warn(&format!(
                         "USB: writing to MiniBoard failed ({first}); retry {} worked.",
@@ -300,6 +310,56 @@ impl Writer {
             .write(&report(message))
             .map(|_| ())
             .map_err(|e| format!("USB: writing to MiniBoard failed ({e})."))
+    }
+}
+
+/// A Windows handle on the board for output reports. hidapi's own call sizes the report
+/// by the board's feature reports, which it has none of, so Windows refuses it.
+struct OutputHandle(HANDLE);
+
+// The handle is only used from the thread that owns the Writer.
+unsafe impl Send for OutputHandle {}
+
+impl OutputHandle {
+    fn open(path: &CStr) -> Result<OutputHandle, String> {
+        // SAFETY: the path is a valid C string and the other arguments are plain values.
+        let handle = unsafe {
+            CreateFileA(
+                path.as_ptr().cast(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(format!(
+                "USB: could not open MiniBoard ({}). Replug it and try again.",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(OutputHandle(handle))
+    }
+
+    /// Sends one report, report ID first, as a SET_REPORT request.
+    fn send(&self, report: &[u8]) -> std::io::Result<()> {
+        // SAFETY: the handle is open and the buffer outlives the call.
+        let sent =
+            unsafe { HidD_SetOutputReport(self.0, report.as_ptr().cast(), report.len() as u32) };
+        if sent {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+}
+
+impl Drop for OutputHandle {
+    fn drop(&mut self) {
+        // SAFETY: the handle was opened by CreateFileA and is closed only here.
+        unsafe { CloseHandle(self.0) };
     }
 }
 
