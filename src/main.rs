@@ -24,7 +24,7 @@ Commands:
   settings     Open the settings window
   settings firmware
                Open it on the Firmware page, to put firmware on the board
-  quit         Stop the copy that is running
+  quit         Stop MiniBoard and close its settings window
   bootloader   Restart the board into flashing mode
   help         Show this help
 
@@ -84,6 +84,7 @@ fn run() -> Result<(), String> {
     updates::start();
     overlay::message_loop();
     tray::remove();
+    editor::close_open();
     // Without this the board would wait 3 seconds, then reconnect, before showing it's offline.
     controller::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut board) = board::Board::open() {
@@ -94,8 +95,12 @@ fn run() -> Result<(), String> {
 }
 
 fn quit() -> Result<(), String> {
+    let settings = editor::close_open();
     if overlay::quit_running() {
         eprintln!("✓ MiniBoard stopped. The board turns dim red.");
+        Ok(())
+    } else if settings {
+        eprintln!("✓ The settings window is closing.");
         Ok(())
     } else {
         Err("MiniBoard isn't running.".into())

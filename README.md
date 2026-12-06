@@ -78,7 +78,7 @@ settings in `%AppData%\MiniBoard` are kept.
 | `miniboard` | Starts in the background (the same as `miniboard run`) |
 | `miniboard settings` | Opens the settings window |
 | `miniboard settings firmware` | Opens the settings window on the Firmware page |
-| `miniboard quit` | Stops the running copy |
+| `miniboard quit` | Stops MiniBoard and closes its settings window |
 | `miniboard bootloader` | Restarts the board into flashing mode |
 | `miniboard help` | Lists the commands |
 

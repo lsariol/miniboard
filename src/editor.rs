@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    FindWindowW, IsIconic, PostMessageW, SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE,
 };
 
 use crate::actions::wide;
@@ -126,6 +126,18 @@ struct Editor {
 pub fn is_open() -> bool {
     let title = wide(TITLE);
     !unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) }.is_null()
+}
+
+/// Asks an open settings window to close, as its close button does: it still asks about
+/// unsaved changes and waits out a flash. False when none is open.
+pub fn close_open() -> bool {
+    let title = wide(TITLE);
+    let open = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+    if open.is_null() {
+        return false;
+    }
+    unsafe { PostMessageW(open, WM_CLOSE, 0, 0) };
+    true
 }
 
 /// Opens the settings window on `page` and returns when it is closed. One window at a
@@ -788,11 +800,13 @@ impl Editor {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.firmware.refuse_close();
             self.page = Page::Firmware;
+            come_forward(ctx);
             return;
         }
         if close_requested && self.dirty() && !self.closing {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.asking_to_close = true;
+            come_forward(ctx);
         }
         if !self.asking_to_close {
             return;
@@ -825,6 +839,12 @@ impl Editor {
             }
         }
     }
+}
+
+/// Shows the window, since a close it refuses may have come from the tray's Quit.
+fn come_forward(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(ViewportCommand::Focus);
 }
 
 /// Waits on a named event, so another start of the window can turn this one to the
