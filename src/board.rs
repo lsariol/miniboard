@@ -5,6 +5,12 @@
 //! button), so a lost or merged message never loses a press or leaves a button stuck.
 //! Light shows are stored on the board a few bytes at a time, each part answered before
 //! the next is sent, since a stream of messages can jam its USB channel.
+//!
+//! Messages to the board go over the control endpoint as SET_REPORT requests. When the
+//! board's software USB fumbles a packet there, Windows recovers the endpoint by itself;
+//! the interrupt endpoint instead stays stuck until the board drops off USB. Only the
+//! hello and flashing-mode messages use the interrupt endpoint, since every firmware
+//! version understands them there.
 
 use std::time::{Duration, Instant};
 
@@ -19,7 +25,7 @@ pub const RAW_USAGE_PAGE: u16 = 0xFF60;
 const RAW_USAGE: u16 = 0x61;
 const MESSAGE_SIZE: usize = 8;
 /// The firmware version this program talks to; raised whenever the messages change.
-pub const PROTOCOL_VERSION: u8 = 7;
+pub const PROTOCOL_VERSION: u8 = 8;
 pub const BUTTON_COUNT: usize = 9;
 /// How many light shows made in the program the board stores.
 pub const SHOW_SLOTS: usize = 24;
@@ -108,7 +114,8 @@ impl Board {
 
     /// Asks the board for its protocol version.
     pub fn hello(&mut self) -> Result<u8, String> {
-        self.writer.send(&[MSG_HELLO, 0, 0, 0, 0, 0, 0, 0])?;
+        self.writer
+            .send_interrupt(&[MSG_HELLO, 0, 0, 0, 0, 0, 0, 0])?;
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             if let Some(message) = self.reader.read_message(200)?
@@ -122,7 +129,7 @@ impl Board {
 
     pub fn enter_bootloader(&mut self) -> Result<(), String> {
         self.writer
-            .send(&[MSG_BOOTLOADER, b'B', b'O', b'O', b'T', 0, 0, 0])
+            .send_interrupt(&[MSG_BOOTLOADER, b'B', b'O', b'O', b'T', 0, 0, 0])
     }
 
     /// Tells the board the program is closing, so it shows itself offline right away.
@@ -261,18 +268,17 @@ impl Writer {
         Err("USB: MiniBoard didn't answer while storing light shows.".into())
     }
 
+    /// Sends a message over the control endpoint, trying again if it fails.
     fn send(&self, message: &Message) -> Result<(), String> {
-        // Windows expects the report ID first; Raw HID has none, so it is 0.
-        let mut buf = [0u8; MESSAGE_SIZE + 1];
-        buf[1..].copy_from_slice(message);
-        let Err(first) = self.device.write(&buf) else {
+        let buf = report(message);
+        let Err(first) = self.device.send_output_report(&buf) else {
             return Ok(());
         };
         let mut last = first.to_string();
         for (attempt, wait) in RETRY_WAITS.iter().enumerate() {
             std::thread::sleep(*wait);
-            match self.device.write(&buf) {
-                Ok(_) => {
+            match self.device.send_output_report(&buf) {
+                Ok(()) => {
                     log::warn(&format!(
                         "USB: writing to MiniBoard failed ({first}); retry {} worked.",
                         attempt + 1
@@ -287,6 +293,21 @@ impl Writer {
             RETRY_WAITS.len()
         ))
     }
+
+    /// Sends a message over the interrupt endpoint, which older firmware also reads.
+    fn send_interrupt(&self, message: &Message) -> Result<(), String> {
+        self.device
+            .write(&report(message))
+            .map(|_| ())
+            .map_err(|e| format!("USB: writing to MiniBoard failed ({e})."))
+    }
+}
+
+/// A message as Windows sends it: the report ID first, which is 0 since Raw HID has none.
+fn report(message: &Message) -> [u8; MESSAGE_SIZE + 1] {
+    let mut buf = [0u8; MESSAGE_SIZE + 1];
+    buf[1..].copy_from_slice(message);
+    buf
 }
 
 /// Turns state messages into press and release events by comparing them with the last one.

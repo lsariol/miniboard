@@ -6,7 +6,7 @@
 #include "eeprom.h"
 #include "lightshow.h"
 
-#define PROTOCOL_VERSION 7
+#define PROTOCOL_VERSION 8
 #define BUTTON_COUNT 9
 #define MESSAGE_SIZE 8
 // Without a message from the program for this long, the board shows it is offline and
