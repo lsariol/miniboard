@@ -27,6 +27,12 @@ sold with ps2avrGB firmware. It shows up in Windows with the USB ID
 `20A0:422D`. Other boards need their own QMK keyboard definition in
 `firmware/keyboards/`.
 
+To check a board, plug it in, open Device Manager, and find it under
+**Keyboards** or **Human Interface Devices**. In its **Properties**, the
+**Details** tab's **Hardware Ids** start with `USB\VID_20A0&PID_422D`. Boards
+that look the same but show another ID use a different chip, and this firmware
+won't run on them.
+
 Flashing replaces the firmware the board came with, and that firmware can't be
 put back. A flash that fails can always be tried again.
 
