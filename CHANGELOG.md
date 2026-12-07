@@ -15,5 +15,6 @@ The first version: a Windows program and new firmware for a 3x3 macro pad.
 - Light shows can be built from up to three stacked effects, previewed on screen, tried on the board, stored in its memory and shared as `.mbshow` files.
 - Lighting can be off, the layer's colour, one colour or a light show, for the whole board or per layer.
 - The settings window's Firmware page puts MiniBoard's firmware on a stock board, and updates it when the program needs a newer version.
-- An installer, MiniBoard-win-Setup.exe, installs MiniBoard for the current user without administrator rights and starts it with Windows; the tray menu's Start with Windows turns that off.
+- A setup wizard, MiniBoard-win-Setup.exe, installs MiniBoard for the current user without administrator rights. It asks where to install and whether to add MiniBoard to the Start menu and start it with Windows; the tray menu's Start with Windows changes that later.
+- A portable zip runs MiniBoard from any folder without installing.
 - Installed copies update themselves from GitHub Releases, waiting until no button has been pressed for 10 minutes and the settings window is closed.

@@ -63,9 +63,13 @@ put back. A flash that fails can always be tried again.
 
 Download `MiniBoard-win-Setup.exe` from the newest
 [release](https://github.com/lsariol/miniboard/releases/latest) and run it. It
-installs MiniBoard for your user only, without administrator rights, starts it,
-and starts it again whenever you sign in. Its icon appears in the notification
-area.
+installs MiniBoard for your user only, without administrator rights. It asks
+where to install, `%LOCALAPPDATA%\Programs\MiniBoard` by default, and offers to
+add MiniBoard to the Start menu and start it when Windows starts. When it
+finishes, MiniBoard starts and its icon appears in the notification area.
+
+The release also has `MiniBoard-win-Portable.zip`, which runs from any folder
+without installing and updates itself the same way.
 
 The installer isn't code-signed yet, so Windows may say "Windows protected your
 PC". Choose **More info**, then **Run anyway**.
@@ -93,8 +97,10 @@ too.
 ### Start with Windows and uninstalling
 
 **Start with Windows** in the tray icon's menu turns starting at sign-in on or
-off. MiniBoard is uninstalled from Windows' Settings, Apps, Installed apps. Your
-settings in `%AppData%\MiniBoard` are kept.
+off, whatever was chosen when installing. Running the installer again keeps
+the folder and changes the other two choices. MiniBoard is uninstalled from
+Windows' Settings, Apps, Installed apps. Your settings in `%AppData%\MiniBoard`
+are kept.
 
 ### Commands
 
@@ -152,9 +158,9 @@ folder:
 .\install.ps1
 ```
 
-It installs `miniboard.exe` to `%LOCALAPPDATA%\Programs\MiniBoard` and starts
-it, stopping a running copy first. A copy built this way doesn't update itself
-or start with Windows unless **Start with Windows** is turned on in its menu.
+It puts `miniboard.exe` in `.dev\install` and starts it, stopping a running
+copy first. A copy built this way doesn't update itself or start with Windows
+unless **Start with Windows** is turned on in its menu.
 
 The checks:
 
@@ -187,9 +193,14 @@ the program, so previews on screen match the board frame for frame.
 
 ### Releases
 
-`.\package.ps1` builds the installer and update files into `.dev\releases`. It
-needs vpk, Velopack's packaging tool: install the .NET 8 SDK, then run
-`dotnet tool install -g vpk --version 1.3.39-g8d2844f`.
+`.\package.ps1` builds the installer, the portable zip and the update files into
+`.dev\releases`. It needs two tools:
+
+- vpk, Velopack's packaging tool, which makes the update files and the portable
+  package: install the .NET 8 SDK, then run
+  `dotnet tool install -g vpk --version 1.3.39-g8d2844f`.
+- [Inno Setup 6](https://jrsoftware.org/isdl.php), which makes the setup wizard
+  from `installer\miniboard.iss`.
 
 To publish a version, set it in `Cargo.toml`, add its section to
 `CHANGELOG.md`, commit, then tag and push the tag:

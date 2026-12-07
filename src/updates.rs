@@ -1,16 +1,24 @@
-//! Installing and updating: the installer's hooks, and a background check of MiniBoard's
-//! GitHub Releases that downloads a new version and installs it while MiniBoard is idle.
+//! Updating: the updater's hooks, and a background check of MiniBoard's GitHub Releases
+//! that downloads a new version and installs it while MiniBoard is idle.
 
+use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
 use velopack::sources::GithubSource;
 use velopack::{UpdateCheck, UpdateManager, VelopackApp, VelopackAsset};
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegOpenKeyExW, RegSetValueExW,
+};
 
-use crate::{controller, editor, log, overlay, startup};
+use crate::actions::wide;
+use crate::{controller, editor, log, overlay};
 
 const REPOSITORY: &str = "https://github.com/lsariol/miniboard";
+/// The installer's entry in Installed apps; the ID is the AppId in installer/miniboard.iss.
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{4246E6D1-528C-4C5B-93C6-AD17204DFF54}_is1";
 const RELEASES: &str = "github.com/lsariol/miniboard/releases";
 // GitHub allows 60 unsigned requests an hour from one address; this uses a few a day.
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -23,18 +31,43 @@ const MESSAGE_TIME: Duration = Duration::from_secs(10);
 /// The version MiniBoard was just updated to, to say so once it's running.
 static UPDATED_TO: OnceLock<String> = OnceLock::new();
 
-/// Runs the installer's hooks; must be the first thing `main` does. During install and
-/// uninstall the process exits here.
+/// Runs the updater's hooks; must be the first thing `main` does. When the updater
+/// starts the program only to run a hook, the process exits here.
 pub fn hooks() {
     VelopackApp::build()
-        .on_after_install_fast_callback(|_| {
-            let _ = startup::set(true);
-        })
-        .on_before_uninstall_fast_callback(|_| startup::remove_if_ours())
+        .on_after_update_fast_callback(|version| record_version(&version.to_string()))
         .on_restarted(|version| {
             let _ = UPDATED_TO.set(version.to_string());
         })
         .run();
+}
+
+/// Sets the version Windows' Installed apps shows, which the installer wrote and an
+/// update leaves behind. Does nothing for a copy the installer didn't install.
+fn record_version(version: &str) {
+    let (key, name, value) = (wide(UNINSTALL_KEY), wide("DisplayVersion"), wide(version));
+    let mut handle: HKEY = null_mut();
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            0,
+            KEY_SET_VALUE,
+            &mut handle,
+        ) != ERROR_SUCCESS
+        {
+            return;
+        }
+        RegSetValueExW(
+            handle,
+            name.as_ptr(),
+            0,
+            REG_SZ,
+            value.as_ptr().cast(),
+            (value.len() * 2) as u32,
+        );
+        RegCloseKey(handle);
+    }
 }
 
 /// Says which version MiniBoard was updated to, when it was just restarted by an update.

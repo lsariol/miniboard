@@ -48,13 +48,6 @@ pub fn set(on: bool) -> Result<(), String> {
     }
 }
 
-/// Removes the Run value if it starts this copy, leaving one that starts another copy.
-pub fn remove_if_ours() {
-    if enabled() {
-        let _ = set(false);
-    }
-}
-
 fn command() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     Some(format!("\"{}\"", exe.display()))
