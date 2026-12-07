@@ -38,6 +38,14 @@ an RGB-backlit mechanical keypad with USB-C and Outemu Red switches, marketed
 for osu! and single-handed gaming. The same board turns up under other names
 and brands, so check its USB ID as below.
 
+Inside, it has an ATmega32A, a 12 MHz crystal, a USB-C port, and a small
+8-pin chip that drives the LEDs:
+
+<p align="center">
+  <img src="images/miniboard-pcb.webp" width="360"
+       alt="The back of the board's circuit board: an ATmega32A chip, a 12.000 MHz crystal, a USB-C port and an 8-pin LED driver chip">
+</p>
+
 To check a board, plug it in, open Device Manager, and find it under
 **Keyboards** or **Human Interface Devices**. In its **Properties**, the
 **Details** tab's **Hardware Ids** start with `USB\VID_20A0&PID_422D`. Boards
