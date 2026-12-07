@@ -15,7 +15,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, Event, IconData, Key, Modal, RichText, Stroke, Vec2,
     ViewportBuilder, ViewportCommand,
 };
-use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Foundation::{CloseHandle, HWND};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
 };
@@ -122,22 +122,25 @@ struct Editor {
     closing: bool,
 }
 
-/// Whether a settings window is open.
-pub fn is_open() -> bool {
-    let title = wide(TITLE);
-    !unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) }.is_null()
-}
-
 /// Asks an open settings window to close, as its close button does: it still asks about
 /// unsaved changes and waits out a flash. False when none is open.
 pub fn close_open() -> bool {
-    let title = wide(TITLE);
-    let open = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+    let open = find_open();
     if open.is_null() {
         return false;
     }
     unsafe { PostMessageW(open, WM_CLOSE, 0, 0) };
     true
+}
+
+/// Whether a settings window is open.
+pub fn is_open() -> bool {
+    !find_open().is_null()
+}
+
+fn find_open() -> HWND {
+    let title = wide(TITLE);
+    unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) }
 }
 
 /// Opens the settings window on `page` and returns when it is closed. One window at a

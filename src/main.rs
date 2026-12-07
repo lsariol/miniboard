@@ -3,15 +3,22 @@
 #![windows_subsystem = "windows"]
 
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use miniboard::{actions, board, config, controller, editor, log, overlay, tray, updates};
 
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
 use windows_sys::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, FreeConsole, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
     SetStdHandle,
 };
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
+};
+
+/// Held by the running copy, so only one runs at a time.
+const MUTEX: &str = "Local\\MiniBoard";
+const QUIT_WAIT: Duration = Duration::from_secs(10);
 
 const USAGE: &str = "Usage: miniboard [run | settings [firmware] | quit | bootloader | help]";
 
@@ -73,7 +80,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
-    let name = actions::wide("Local\\MiniBoard");
+    let name = actions::wide(MUTEX);
     let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if mutex.is_null() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return Err("MiniBoard is already running. Use \"miniboard quit\" to stop it.".into());
@@ -113,17 +120,43 @@ fn detach_console() {
     }
 }
 
+/// Asks MiniBoard and its settings window to close, and waits until they have, so the
+/// installer can replace their files.
 fn quit() -> Result<(), String> {
     let settings = editor::close_open();
-    if overlay::quit_running() {
-        eprintln!("✓ MiniBoard stopped. The board turns dim red.");
-        Ok(())
-    } else if settings {
-        eprintln!("✓ The settings window is closing.");
-        Ok(())
-    } else {
-        Err("MiniBoard isn't running.".into())
+    let tray = overlay::quit_running();
+    if !settings && !tray {
+        return Err("MiniBoard isn't running.".into());
     }
+    let deadline = Instant::now() + QUIT_WAIT;
+    while running() || editor::is_open() {
+        if Instant::now() >= deadline {
+            return Err(if editor::is_open() {
+                "The settings window is still open: it's asking about unsaved changes or finishing a flash. Answer it, then try again."
+            } else {
+                "MiniBoard is still stopping after 10 seconds. End it in Task Manager, then try again."
+            }
+            .into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if tray {
+        eprintln!("✓ MiniBoard stopped. The board turns dim red.");
+    } else {
+        eprintln!("✓ The settings window closed.");
+    }
+    Ok(())
+}
+
+/// Whether a copy started with `run` is still running: its mutex lasts as long as it does.
+fn running() -> bool {
+    let name = actions::wide(MUTEX);
+    let mutex = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+    if mutex.is_null() {
+        return false;
+    }
+    unsafe { CloseHandle(mutex) };
+    true
 }
 
 fn bootloader() -> Result<(), String> {
