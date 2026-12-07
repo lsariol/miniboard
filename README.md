@@ -220,14 +220,15 @@ To publish a version, set it in `Cargo.toml`, add its section to
 `CHANGELOG.md`, commit, then tag and push the tag:
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 The release workflow checks that the tag matches `Cargo.toml`, runs the checks,
 builds on GitHub's Windows machines and publishes the GitHub Release, with the
-CHANGELOG section as its notes. Installed copies find it within six hours. A tag
-such as `v0.2.0-rc.1` makes a pre-release, which installed copies ignore.
+CHANGELOG section as its notes. Installed copies find it within a day, or
+straight away with **Check for updates**. A tag such as `v0.3.0-rc.1` makes a
+pre-release, which installed copies ignore.
 
 To try an update before publishing it, point an installed copy at a folder of
 packages with `MINIBOARD_UPDATES_FROM`; it then looks for updates there instead
@@ -235,17 +236,17 @@ of on GitHub. In PowerShell, from the repository's folder:
 
 ```powershell
 # Package and install the older version (quit a running copy first).
-.\package.ps1 -Version 0.1.0 -Out C:\Temp\updates
+.\package.ps1 -Version 0.2.0 -Out C:\Temp\updates
 C:\Temp\updates\MiniBoard-win-Setup.exe
 # Package the newer one into the same folder.
-.\package.ps1 -Version 0.1.1 -Out C:\Temp\updates
+.\package.ps1 -Version 0.2.1 -Out C:\Temp\updates
 # Start the installed copy with the setting; quit it from the tray first.
 $env:MINIBOARD_UPDATES_FROM = "C:\Temp\updates"
 & "$env:LOCALAPPDATA\Programs\MiniBoard\MiniBoard.exe"
 ```
 
 Choose **Check for updates** in its tray menu, and the menu then offers
-**Install update 0.1.1**.
+**Install update 0.2.1**.
 
 ## License
 
