@@ -63,13 +63,19 @@ put back. A flash that fails can always be tried again.
 
 Download `MiniBoard-win-Setup.exe` from the newest
 [release](https://github.com/lsariol/miniboard/releases/latest) and run it. It
-installs MiniBoard for your user only, without administrator rights. It asks
-where to install, `%LOCALAPPDATA%\Programs\MiniBoard` by default, and offers to
-add MiniBoard to the Start menu and start it when Windows starts. When it
-finishes, MiniBoard starts and its icon appears in the notification area.
+first asks whether to install for you only or for all users:
+
+- **For you only**, the default, needs no administrator rights and installs to
+  `%LOCALAPPDATA%\Programs\MiniBoard`.
+- **For all users** installs to `C:\Program Files\MiniBoard`. Windows asks for
+  administrator permission when installing, and again for each update.
+
+It then asks where to install, and offers to add MiniBoard to the Start menu and
+start it when Windows starts. When it finishes, MiniBoard starts and its icon
+appears in the notification area.
 
 The release also has `MiniBoard-win-Portable.zip`, which runs from any folder
-without installing and updates itself the same way.
+without installing and updates the same way.
 
 The installer isn't code-signed yet, so Windows may say "Windows protected your
 PC". Choose **More info**, then **Run anyway**.
@@ -89,10 +95,15 @@ needs a newer firmware.
 ### Updates
 
 MiniBoard checks for a new release a minute after it starts and every six hours
-after that, and downloads it in the background. It installs the update and
-restarts once no button has been pressed for 10 minutes and the settings window
-is closed, then shows which version it's on. `miniboard help` shows the version
-too.
+after that, and downloads it in the background, but installs it only when you
+ask. The tray icon's menu shows **Up to date** or **Update available**; clicking
+**Up to date** checks again. When a new version is found, MiniBoard says so on
+screen once, and the settings window shows a banner.
+
+To install it, choose **Update available** in the tray menu, or **Install and
+restart** in the banner. MiniBoard and its settings window close, the update
+installs, and MiniBoard starts again on the new version. `miniboard help` shows
+the version too.
 
 ### Start with Windows and uninstalling
 
@@ -214,6 +225,23 @@ The release workflow checks that the tag matches `Cargo.toml`, runs the checks,
 builds on GitHub's Windows machines and publishes the GitHub Release, with the
 CHANGELOG section as its notes. Installed copies find it within six hours. A tag
 such as `v0.2.0-rc.1` makes a pre-release, which installed copies ignore.
+
+To try an update before publishing it, point an installed copy at a folder of
+packages with `MINIBOARD_UPDATES_FROM`; it then looks for updates there instead
+of on GitHub. In PowerShell, from the repository's folder:
+
+```powershell
+# Package and install the older version (quit a running copy first).
+.\package.ps1 -Version 0.1.0 -Out C:\Temp\updates
+C:\Temp\updates\MiniBoard-win-Setup.exe
+# Package the newer one into the same folder.
+.\package.ps1 -Version 0.1.1 -Out C:\Temp\updates
+# Start the installed copy with the setting; quit it from the tray first.
+$env:MINIBOARD_UPDATES_FROM = "C:\Temp\updates"
+& "$env:LOCALAPPDATA\Programs\MiniBoard\MiniBoard.exe"
+```
+
+A minute later the tray menu shows **Update available: 0.1.1**.
 
 ## License
 

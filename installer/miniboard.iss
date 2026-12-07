@@ -17,9 +17,14 @@ AppPublisherURL=https://github.com/lsariol/miniboard
 AppSupportURL=https://github.com/lsariol/miniboard/issues
 AppUpdatesURL=https://github.com/lsariol/miniboard/releases
 VersionInfoVersion={#NumericVersion}
+; For this user in %LOCALAPPDATA%\Programs, or for all users in Program Files, which
+; needs administrator permission, and again for each update.
 DefaultDirName={autopf}\MiniBoard
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+; Start with Windows is per user even in an install for all users.
+UsedUserAreasWarning=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -46,7 +51,7 @@ Name: "{autoprograms}\MiniBoard"; Filename: "{app}\MiniBoard.exe"; IconFilename:
 Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "MiniBoard"; ValueData: """{app}\current\miniboard.exe"""; Tasks: startup
 
 [Run]
-Filename: "{app}\MiniBoard.exe"; Description: "Start MiniBoard now"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\MiniBoard.exe"; Description: "Start MiniBoard now"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [UninstallRun]
 Filename: "{app}\current\miniboard.exe"; Parameters: "quit"; Flags: runhidden waituntilterminated; RunOnceId: "QuitMiniBoard"
@@ -56,6 +61,10 @@ Filename: "{app}\current\miniboard.exe"; Parameters: "quit"; Flags: runhidden wa
 Type: filesandordirs; Name: "{app}\current"
 Type: filesandordirs; Name: "{app}\packages"
 Type: dirifempty; Name: "{app}"
+; An install for all users can't write to its own folder, so updates download here.
+Type: filesandordirs; Name: "{localappdata}\MiniBoard\packages"; Check: IsAdminInstallMode
+Type: files; Name: "{localappdata}\MiniBoard\Update.exe"; Check: IsAdminInstallMode
+Type: dirifempty; Name: "{localappdata}\MiniBoard"; Check: IsAdminInstallMode
 
 [Code]
 // Whether Windows starts this installed copy at sign-in. The tray menu's Start with
@@ -80,18 +89,38 @@ begin
     Exec(Exe, 'quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+// Whether the Start menu shortcut is this copy's, and not one another copy made.
+function HasShortcut(): Boolean;
+var
+  Shell, Link: Variant;
+  Path: String;
+begin
+  Result := False;
+  Path := ExpandConstant('{autoprograms}\MiniBoard.lnk');
+  if not FileExists(Path) then
+    exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(Path);
+    Result := CompareText(Link.TargetPath, ExpandConstant('{app}\MiniBoard.exe')) = 0;
+  except
+    Result := False;
+  end;
+end;
+
 var
   TasksShown: Boolean;
 
 // On a reinstall, the boxes start as things are now, which the tray menu may have changed.
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if (CurPageID <> wpSelectTasks) or TasksShown then
+  // A silent install takes its choices from the command line.
+  if (CurPageID <> wpSelectTasks) or TasksShown or WizardSilent() then
     exit;
   TasksShown := True;
   if not FileExists(ExpandConstant('{app}\current\miniboard.exe')) then
     exit;
-  if FileExists(ExpandConstant('{autoprograms}\MiniBoard.lnk')) then
+  if HasShortcut() then
     WizardSelectTasks('startmenu')
   else
     WizardSelectTasks('!startmenu');
@@ -106,7 +135,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep <> ssPostInstall then
     exit;
-  if not WizardIsTaskSelected('startmenu') then
+  if not WizardIsTaskSelected('startmenu') and HasShortcut() then
     DeleteFile(ExpandConstant('{autoprograms}\MiniBoard.lnk'));
   if not WizardIsTaskSelected('startup') and StartsThisCopy() then
     RegDeleteValue(HKCU, '{#RunKey}', 'MiniBoard');
