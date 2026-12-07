@@ -3,6 +3,11 @@
 A Windows program and QMK firmware that turn a cheap 3x3 macro pad into nine
 programmable buttons, with layers, lighting and light shows.
 
+<p align="center">
+  <img src="images/miniboard.jpg" width="400"
+       alt="The 3x3 macro pad running MiniBoard, its keys lit from blue in the top-left through green to orange in the bottom-right">
+</p>
+
 ## Features
 
 - Each button presses a key combination, opens a program, file or web address,
