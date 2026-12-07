@@ -35,6 +35,7 @@ use crate::config::{
 };
 use crate::effects;
 use crate::keys::KeyCombo;
+use crate::{tray, updates};
 use firmware::FirmwarePage;
 use shows::ShowsPage;
 
@@ -42,6 +43,10 @@ const TITLE: &str = "MiniBoard settings";
 // Set by a second "miniboard settings firmware" to turn the open window to the Firmware page.
 const SHOW_FIRMWARE_EVENT: &str = "Local\\MiniBoardSettingsShowFirmware";
 const ICON: &[u8] = include_bytes!("../assets/miniboard-64.rgba");
+const UPDATE_POLL: std::time::Duration = std::time::Duration::from_secs(30);
+const UPDATE_FILL: Color32 = Color32::from_rgb(28, 58, 96);
+/// The version the running copy can update to, shown in a banner.
+static UPDATE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 const BUTTON_TITLES: [&str; BUTTON_COUNT] = [
     "Top left",
     "Top middle",
@@ -199,6 +204,7 @@ pub fn run(page: Page) -> Result<(), String> {
         Box::new(move |cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             listen_for_firmware_page(&cc.egui_ctx);
+            watch_for_update(&cc.egui_ctx);
             Ok(Box::new(Editor {
                 page,
                 firmware: FirmwarePage::new(),
@@ -228,6 +234,16 @@ impl eframe::App for Editor {
         self.record_keys(&ctx);
         self.confirm_close(&ctx);
 
+        let update = UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(version) = update {
+            egui::Panel::top("update")
+                .frame(
+                    egui::Frame::side_top_panel(ui.style())
+                        .fill(UPDATE_FILL)
+                        .inner_margin(egui::Margin::symmetric(12, 8)),
+                )
+                .show(ui, |ui| self.update_banner(ui, &version));
+        }
         egui::Panel::top("pages")
             .frame(
                 egui::Frame::side_top_panel(ui.style())
@@ -257,6 +273,19 @@ impl eframe::App for Editor {
 }
 
 impl Editor {
+    fn update_banner(&mut self, ui: &mut egui::Ui, version: &str) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("MiniBoard {version} is available.")).strong());
+            ui.add_space(8.0);
+            if ui.button("Install and restart").clicked()
+                && let Err(e) = tray::request_update_install()
+            {
+                self.status = Some((e, true));
+            }
+            ui.hyperlink_to("What's new", updates::RELEASES);
+        });
+    }
+
     fn page_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             for page in Page::ALL {
@@ -848,6 +877,23 @@ impl Editor {
 fn come_forward(ctx: &egui::Context) {
     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
     ctx.send_viewport_cmd(ViewportCommand::Focus);
+}
+
+/// Asks the running copy now and then whether an update is available, for the banner.
+fn watch_for_update(ctx: &egui::Context) {
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        loop {
+            let found = tray::update_available();
+            let mut shown = UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+            if *shown != found {
+                *shown = found;
+                ctx.request_repaint();
+            }
+            drop(shown);
+            std::thread::sleep(UPDATE_POLL);
+        }
+    });
 }
 
 /// Waits on a named event, so another start of the window can turn this one to the

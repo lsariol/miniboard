@@ -12,16 +12,17 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, FindWindowW,
-    GetCursorPos, GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_CHECKED,
-    MF_SEPARATOR, MF_STRING, PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
-    SM_CYSMICON, SendMessageW, SetForegroundWindow, SetMenuDefaultItem, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_COPYDATA, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WNDCLASSW, WS_POPUP,
+    GetCursorPos, GetSystemMetrics, HICON, IDYES, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW,
+    MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+    MessageBoxW, PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
+    SMTO_ABORTIFHUNG, SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetMenuDefaultItem,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_COPYDATA,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_POPUP,
 };
 
 use crate::actions::{self, wide};
 use crate::lightshow::SHOW_SIZE;
-use crate::{config, controller, log, overlay, startup};
+use crate::{config, controller, log, overlay, startup, updates};
 
 const CLASS: &str = "MiniBoardTray";
 const WM_TRAY: u32 = WM_APP + 2;
@@ -36,8 +37,13 @@ const MENU_QUIT: usize = 4;
 const MENU_SETTINGS_FILE: usize = 5;
 const MENU_FIRMWARE: usize = 6;
 const MENU_STARTUP: usize = 7;
+const MENU_UPDATE: usize = 8;
 // Marks the settings window's "try this show" message: a show's bytes, or none to stop.
 const TRY_SHOW_MESSAGE: usize = 0x4D42_5452;
+// The settings window asks which version is available, and asks for it to be installed.
+const WM_UPDATE_QUERY: u32 = WM_APP + 3;
+const WM_UPDATE_INSTALL: u32 = WM_APP + 4;
+const QUERY_TIMEOUT_MS: u32 = 1000;
 
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 // Sent when Explorer restarts, which empties the notification area.
@@ -144,6 +150,16 @@ unsafe extern "system" fn window_proc(
         controller::request_try(bytes.try_into().ok());
         return 1;
     }
+    if msg == WM_UPDATE_QUERY {
+        return match updates::status() {
+            Some(updates::Status::Available(version)) => pack_version(&version),
+            _ => 0,
+        };
+    }
+    if msg == WM_UPDATE_INSTALL {
+        updates::install();
+        return 0;
+    }
     if msg == WM_TRAY {
         match lparam as u32 {
             WM_LBUTTONUP => controller::request_layer_view(),
@@ -177,6 +193,86 @@ pub fn send_try(show: Option<&[u8; SHOW_SIZE]>) -> Result<(), String> {
     };
     unsafe { SendMessageW(window, WM_COPYDATA, 0, &data as *const _ as LPARAM) };
     Ok(())
+}
+
+/// The version the running copy has found to update to, if any; for the settings window.
+pub fn update_available() -> Option<String> {
+    let class = wide(CLASS);
+    let window = unsafe { FindWindowW(class.as_ptr(), null()) };
+    if window.is_null() {
+        return None;
+    }
+    let mut result = 0usize;
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            window,
+            WM_UPDATE_QUERY,
+            0,
+            0,
+            SMTO_ABORTIFHUNG,
+            QUERY_TIMEOUT_MS,
+            &mut result,
+        )
+    };
+    if sent == 0 {
+        return None;
+    }
+    unpack_version(result as LRESULT)
+}
+
+/// Asks the running copy to install its update, which closes the settings window.
+pub fn request_update_install() -> Result<(), String> {
+    let class = wide(CLASS);
+    let window = unsafe { FindWindowW(class.as_ptr(), null()) };
+    if window.is_null() {
+        return Err("MiniBoard isn't running, so it can't install the update. Start MiniBoard, then try again.".into());
+    }
+    unsafe { PostMessageW(window, WM_UPDATE_INSTALL, 0, 0) };
+    Ok(())
+}
+
+/// A version such as 1.2.3 as one number to pass between processes; 0 when it isn't one.
+fn pack_version(version: &str) -> LRESULT {
+    let Ok(parts) = version
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<Vec<u16>, _>>()
+    else {
+        return 0;
+    };
+    let [major, minor, patch] = parts[..] else {
+        return 0;
+    };
+    // The top flag keeps 0.0.0 apart from "none".
+    (1 << 48 | (major as i64) << 32 | (minor as i64) << 16 | patch as i64) as LRESULT
+}
+
+fn unpack_version(packed: LRESULT) -> Option<String> {
+    let packed = packed as i64;
+    if packed >> 48 != 1 {
+        return None;
+    }
+    let part = |shift: u32| (packed >> shift) & 0xFFFF;
+    Some(format!("{}.{}.{}", part(32), part(16), part(0)))
+}
+
+/// Asks before installing an update, since MiniBoard closes and starts again.
+fn confirm_update(window: HWND, version: &str) -> bool {
+    let text = wide(&format!(
+        "MiniBoard {version} is available; this is {}.\n\nInstall it now? MiniBoard and its settings window close for a few seconds, then MiniBoard starts again.\n\nWhat's new: {}",
+        env!("CARGO_PKG_VERSION"),
+        updates::RELEASES
+    ));
+    let title = wide("MiniBoard update");
+    let answer = unsafe {
+        MessageBoxW(
+            window,
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
+        )
+    };
+    answer == IDYES
 }
 
 /// The settings window runs as its own process, so the tray copy stays small.
@@ -223,6 +319,25 @@ fn menu(window: HWND) {
             MENU_STARTUP,
             wide("Start with Windows").as_ptr(),
         );
+        if let Some(status) = updates::status() {
+            let (flags, text) = match status {
+                updates::Status::Checking => {
+                    (MF_STRING | MF_GRAYED, "Checking for updates…".to_string())
+                }
+                updates::Status::UpToDate => (
+                    MF_STRING,
+                    format!("Up to date ({})", env!("CARGO_PKG_VERSION")),
+                ),
+                updates::Status::CheckFailed => {
+                    (MF_STRING, "Couldn't check for updates: try again".into())
+                }
+                updates::Status::Available(version) => {
+                    (MF_STRING, format!("Update available: {version}…"))
+                }
+            };
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            AppendMenuW(menu, flags, MENU_UPDATE, wide(&text).as_ptr());
+        }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(menu, MF_STRING, MENU_QUIT, wide("Quit").as_ptr());
         SetMenuDefaultItem(menu, MENU_LAYER as u32, 0);
@@ -254,7 +369,39 @@ fn menu(window: HWND) {
                 log::error(&e);
             }
         }
+        MENU_UPDATE => match updates::status() {
+            Some(updates::Status::Available(version)) => {
+                if confirm_update(window, &version) {
+                    updates::install();
+                }
+            }
+            _ => updates::check_now(),
+        },
         MENU_QUIT => overlay::close(),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_pass_between_processes() {
+        assert_eq!(
+            unpack_version(pack_version("0.2.0")).as_deref(),
+            Some("0.2.0")
+        );
+        assert_eq!(
+            unpack_version(pack_version("0.0.0")).as_deref(),
+            Some("0.0.0")
+        );
+        assert_eq!(
+            unpack_version(pack_version("12.345.6789")).as_deref(),
+            Some("12.345.6789")
+        );
+        assert_eq!(pack_version("1.2"), 0);
+        assert_eq!(pack_version("1.2.3-rc.1"), 0);
+        assert_eq!(unpack_version(0), None);
     }
 }
