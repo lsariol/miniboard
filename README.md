@@ -94,16 +94,19 @@ needs a newer firmware.
 
 ### Updates
 
-MiniBoard checks for a new release a minute after it starts and every six hours
-after that, and downloads it in the background, but installs it only when you
-ask. The tray icon's menu shows **Up to date** or **Update available**; clicking
-**Up to date** checks again. When a new version is found, MiniBoard says so on
-screen once, and the settings window shows a banner.
+MiniBoard asks GitHub for a new release at most once a day, starting 10 minutes
+after it starts; restarting doesn't make it check again sooner. **Check for
+updates** in the tray icon's menu checks straight away. The menu also shows
+**Up to date**, or **Install update** with the new version's number. When a new
+version is found, MiniBoard says so on screen once, after the keyboard and
+mouse have been still for a few minutes, and the settings window shows a
+banner.
 
-To install it, choose **Update available** in the tray menu, or **Install and
-restart** in the banner. MiniBoard and its settings window close, the update
-installs, and MiniBoard starts again on the new version. `miniboard help` shows
-the version too.
+Nothing is downloaded or installed until you choose **Install update** in the
+tray menu, or **Install and restart** in the banner. MiniBoard and its settings
+window close, the update downloads and installs, and MiniBoard starts again on
+the new version. When it last checked is kept in
+`%AppData%\MiniBoard\updates.toml`. `miniboard help` shows the version too.
 
 ### Start with Windows and uninstalling
 
@@ -241,7 +244,8 @@ $env:MINIBOARD_UPDATES_FROM = "C:\Temp\updates"
 & "$env:LOCALAPPDATA\Programs\MiniBoard\MiniBoard.exe"
 ```
 
-A minute later the tray menu shows **Update available: 0.1.1**.
+Choose **Check for updates** in its tray menu, and the menu then offers
+**Install update 0.1.1**.
 
 ## License
 

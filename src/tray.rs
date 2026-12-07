@@ -38,6 +38,7 @@ const MENU_SETTINGS_FILE: usize = 5;
 const MENU_FIRMWARE: usize = 6;
 const MENU_STARTUP: usize = 7;
 const MENU_UPDATE: usize = 8;
+const MENU_CHECK: usize = 9;
 // Marks the settings window's "try this show" message: a show's bytes, or none to stop.
 const TRY_SHOW_MESSAGE: usize = 0x4D42_5452;
 // The settings window asks which version is available, and asks for it to be installed.
@@ -260,7 +261,7 @@ fn unpack_version(packed: LRESULT) -> Option<String> {
 fn confirm_update(window: HWND, version: &str) -> bool {
     let text = wide(&format!(
         "MiniBoard {version} is available; this is {}.\n\nInstall it now? MiniBoard and its settings window close for a few seconds, then MiniBoard starts again.\n\nWhat's new: {}",
-        env!("CARGO_PKG_VERSION"),
+        updates::current(),
         updates::RELEASES
     ));
     let title = wide("MiniBoard update");
@@ -320,23 +321,28 @@ fn menu(window: HWND) {
             wide("Start with Windows").as_ptr(),
         );
         if let Some(status) = updates::status() {
-            let (flags, text) = match status {
-                updates::Status::Checking => {
-                    (MF_STRING | MF_GRAYED, "Checking for updates…".to_string())
-                }
-                updates::Status::UpToDate => (
-                    MF_STRING,
-                    format!("Up to date ({})", env!("CARGO_PKG_VERSION")),
-                ),
-                updates::Status::CheckFailed => {
-                    (MF_STRING, "Couldn't check for updates: try again".into())
-                }
-                updates::Status::Available(version) => {
-                    (MF_STRING, format!("Update available: {version}…"))
-                }
+            let version = updates::current();
+            let info = MF_STRING | MF_GRAYED;
+            let (flags, text) = match &status {
+                updates::Status::NotChecked => (info, format!("MiniBoard {version}")),
+                updates::Status::Checking => (info, "Checking for updates…".into()),
+                updates::Status::UpToDate => (info, format!("Up to date ({version})")),
+                updates::Status::CheckFailed => (info, "Couldn't check for updates".into()),
+                updates::Status::Available(new) => (MF_STRING, format!("Install update {new}…")),
+            };
+            let check_flags = if status == updates::Status::Checking {
+                info
+            } else {
+                MF_STRING
             };
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             AppendMenuW(menu, flags, MENU_UPDATE, wide(&text).as_ptr());
+            AppendMenuW(
+                menu,
+                check_flags,
+                MENU_CHECK,
+                wide("Check for updates").as_ptr(),
+            );
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(menu, MF_STRING, MENU_QUIT, wide("Quit").as_ptr());
@@ -369,14 +375,14 @@ fn menu(window: HWND) {
                 log::error(&e);
             }
         }
-        MENU_UPDATE => match updates::status() {
-            Some(updates::Status::Available(version)) => {
-                if confirm_update(window, &version) {
-                    updates::install();
-                }
+        MENU_UPDATE => {
+            if let Some(updates::Status::Available(version)) = updates::status()
+                && confirm_update(window, &version)
+            {
+                updates::install();
             }
-            _ => updates::check_now(),
-        },
+        }
+        MENU_CHECK => updates::check_now(),
         MENU_QUIT => overlay::close(),
         _ => {}
     }
