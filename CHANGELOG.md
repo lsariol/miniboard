@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.1.0 (2026-12-05)
+## v0.1.0 (2026-12-07)
 
 The first version: a Windows program and new firmware for a 3x3 macro pad.
 
