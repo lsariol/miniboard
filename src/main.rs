@@ -7,7 +7,10 @@ use std::process::ExitCode;
 use miniboard::{actions, board, config, controller, editor, log, overlay, tray, updates};
 
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
-use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows_sys::Win32::System::Console::{
+    ATTACH_PARENT_PROCESS, AttachConsole, FreeConsole, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    SetStdHandle,
+};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 
 const USAGE: &str = "Usage: miniboard [run | settings [firmware] | quit | bootloader | help]";
@@ -44,8 +47,8 @@ fn main() -> ExitCode {
     let result = match command.as_deref() {
         None | Some("run") => run(),
         Some("settings") => match std::env::args().nth(2).as_deref() {
-            None => editor::run(editor::Page::Buttons),
-            Some("firmware") => editor::run(editor::Page::Firmware),
+            None => settings(editor::Page::Buttons),
+            Some("firmware") => settings(editor::Page::Firmware),
             Some(other) => Err(format!(
                 "Unknown page \"{other}\".
 {USAGE}"
@@ -75,6 +78,7 @@ fn run() -> Result<(), String> {
     if mutex.is_null() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return Err("MiniBoard is already running. Use \"miniboard quit\" to stop it.".into());
     }
+    detach_console();
     config::ensure_exists()?;
     overlay::create()?;
     tray::create()?;
@@ -92,6 +96,21 @@ fn run() -> Result<(), String> {
     }
     log::info("Stopped.");
     Ok(())
+}
+
+fn settings(page: editor::Page) -> Result<(), String> {
+    detach_console();
+    editor::run(page)
+}
+
+/// Lets go of the terminal MiniBoard was started from, so closing it doesn't end MiniBoard.
+fn detach_console() {
+    unsafe {
+        FreeConsole();
+        // The old handles could be reused by something else; with none, printing does nothing.
+        SetStdHandle(STD_OUTPUT_HANDLE, std::ptr::null_mut());
+        SetStdHandle(STD_ERROR_HANDLE, std::ptr::null_mut());
+    }
 }
 
 fn quit() -> Result<(), String> {
