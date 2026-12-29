@@ -1,5 +1,50 @@
 # Changelog
 
+## v1.0.0 (unreleased)
+
+The first full release. The board needs its firmware updated once: open Settings, Firmware, and click the button there.
+
+### Added
+
+- Buttons can type text.
+- "Open a program" can pass arguments to the program.
+- A button can keep its keys down for as long as it's held, for push-to-talk and games.
+- A brightness setting for everything the board shows.
+- The board's lights go out while the PC sleeps or is locked. The Lighting page can keep them on while it's locked.
+- The layer box can appear in any corner, on the main screen, the screen the mouse is on or a chosen one, or be turned off.
+- A General page in the settings window holds the timing and layer box settings, and opens the settings file and the log.
+- All settings can be exported to one file, and imported from it.
+- Many more keys work in combinations: punctuation, Caps Lock, Scroll Lock, Menu, Stop and the number pad's operators.
+
+### Changed
+
+- The installer installs for the current user only. Installing for all users is gone; a copy of v0.2.0 installed that way still updates itself.
+- New installs start with three general layers: media keys, editing shortcuts and light shows.
+- Starting MiniBoard while it's already running opens the settings window.
+- The Firmware page no longer opens by itself. A message says when the board needs new firmware, and the tray menu then offers it.
+- The tray menu is shorter: the settings file and the log are opened from the General page.
+- The board is found within a second of being plugged in, and looked for less often while it's missing.
+- USB retries are logged as one total a day.
+
+### Fixed
+
+- A text note's button only ever closes the window or Notepad tab MiniBoard opened the note in, never another window with a similar title.
+- Pressing keys while recording a combination works for Ctrl+C, Ctrl+V, Ctrl+X, the Windows key and others the window kept to itself.
+- Renaming a light show no longer breaks, or takes over, the buttons that use it and other shows.
+- A slow program, or Windows asking for permission, no longer freezes the buttons.
+- Programs start in their own folder, as they do from Explorer.
+- The first press after the board connects is no longer missed.
+- The comet light show's tail has the right colours along its whole length.
+- The settings window's pages scroll when they're taller than the window.
+- A settings file that can't be read is kept as `config-unreadable.toml` when new settings are saved over it.
+- A hold time outside the allowed range is reported instead of silently changed.
+- A damaged firmware file with unexpected characters gives an error instead of a crash.
+- Only a real flashing-mode board is flashed, and never by two windows at once.
+- An error stays on screen when the board connects, and news such as an available update no longer looks like one.
+- The layer box highlights every button that leads to another layer, as the board does.
+- When MiniBoard can't start, it says why.
+- The library that reads update information is a version without known vulnerabilities.
+
 ## v0.2.0 (2026-12-07)
 
 A setup wizard that can install for all users, and updates that install only when asked.
