@@ -23,7 +23,7 @@ programmable buttons, with layers, lighting and light shows.
 - The board draws its own light shows. New ones are built from stacked effects,
   previewed on screen, stored on the board and shared as `.mbshow` files.
 - The settings window flashes the firmware, so no other flashing tool is needed.
-- It updates itself, and waits until the pad hasn't been used for a while.
+- It checks for new versions once a day, and installs one only when you choose to.
 
 ## Hardware
 
