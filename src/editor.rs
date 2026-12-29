@@ -5,15 +5,17 @@
 //! running copy notices the change and uses the new settings straight away.
 
 mod firmware;
+mod general;
 mod lighting;
+mod record;
 mod shows;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{
-    self, Color32, CornerRadius, Event, IconData, Key, Modal, RichText, Stroke, Vec2,
-    ViewportBuilder, ViewportCommand,
+    self, Color32, CornerRadius, IconData, Modal, RichText, Stroke, Vec2, ViewportBuilder,
+    ViewportCommand,
 };
 use windows_sys::Win32::Foundation::{CloseHandle, HWND};
 use windows_sys::Win32::System::Threading::{
@@ -30,13 +32,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::actions::wide;
 use crate::board::{BUTTON_COUNT, Rgb};
 use crate::config::{
-    self, ActionSettings, ActionType, ButtonSettings, HOLD_MS_RANGE, LayerSettings, LayerTarget,
-    OVERLAY_SECONDS_RANGE, Settings,
+    self, ActionSettings, ActionType, ButtonSettings, LayerSettings, LayerTarget, Settings,
 };
 use crate::effects;
-use crate::keys::KeyCombo;
 use crate::{tray, updates};
 use firmware::FirmwarePage;
+use record::{Recorded, Recorder};
 use shows::ShowsPage;
 
 const TITLE: &str = "MiniBoard settings";
@@ -67,6 +68,8 @@ const NEW_LAYER_COLORS: [Rgb; 6] = [
     [120, 220, 0],
     [255, 255, 255],
 ];
+/// How much of a text its suggested label shows.
+const TEXT_LABEL_LENGTH: usize = 16;
 const TILE: Vec2 = Vec2::new(116.0, 68.0);
 /// Tall enough for every built-in light show and a dozen more without scrolling.
 pub(crate) const SHOW_LIST_HEIGHT: f32 = 460.0;
@@ -81,14 +84,16 @@ pub enum Page {
     Buttons,
     Lighting,
     LightShows,
+    General,
     Firmware,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [
+    const ALL: [Page; 5] = [
         Page::Buttons,
         Page::Lighting,
         Page::LightShows,
+        Page::General,
         Page::Firmware,
     ];
 
@@ -97,6 +102,7 @@ impl Page {
             Page::Buttons => "Buttons",
             Page::Lighting => "Lighting",
             Page::LightShows => "Light shows",
+            Page::General => "General",
             Page::Firmware => "Firmware",
         }
     }
@@ -119,9 +125,9 @@ struct Editor {
     settings: Settings,
     layer: usize,
     button: usize,
-    recording: Option<Part>,
-    /// A layer's name as it was when its name box was clicked, to follow a rename.
-    renaming: Option<String>,
+    recording: Option<(Part, Recorder)>,
+    /// A layer whose name is being typed, and the name it had, to follow the rename.
+    renaming: Option<(usize, String)>,
     status: Option<(String, bool)>,
     asking_to_close: bool,
     closing: bool,
@@ -180,7 +186,7 @@ pub fn run(page: Page) -> Result<(), String> {
         Err(e) => (
             Settings::defaults(),
             Some(format!(
-                "{e} The default settings are shown instead; saving replaces the file."
+                "{e} The default settings are shown instead. Saving replaces the file, and keeps the old one as config-unreadable.toml."
             )),
         ),
     };
@@ -231,7 +237,7 @@ impl eframe::App for Editor {
             self.go_to(Page::Firmware);
         }
         self.firmware.set_visible(self.page == Page::Firmware, &ctx);
-        self.record_keys(&ctx);
+        self.record_keys();
         self.confirm_close(&ctx);
 
         let update = UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -260,9 +266,22 @@ impl eframe::App for Editor {
             Page::Lighting => {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::central_panel(ui.style()).inner_margin(22))
-                    .show(ui, |ui| lighting::show(ui, &mut self.settings));
+                    .show(ui, |ui| {
+                        scroll(ui, |ui| lighting::show(ui, &mut self.settings));
+                    });
             }
             Page::LightShows => self.shows.show(ui, &mut self.settings, &mut self.status),
+            Page::General => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::central_panel(ui.style()).inner_margin(22))
+                    .show(ui, |ui| {
+                        scroll(ui, |ui| {
+                            if general::show(ui, &mut self.settings, &mut self.status) {
+                                self.settings_replaced();
+                            }
+                        });
+                    });
+            }
             Page::Firmware => {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::central_panel(ui.style()).inner_margin(22))
@@ -302,6 +321,7 @@ impl Editor {
         if self.page == Page::LightShows && page != Page::LightShows {
             self.shows.leave();
         }
+        self.finish_renames();
         self.page = page;
         self.recording = None;
     }
@@ -314,15 +334,15 @@ impl Editor {
             .resizable(false)
             .exact_size(330.0)
             .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(14))
-            .show(ui, |ui| self.button_editor(ui));
+            .show(ui, |ui| scroll(ui, |ui| self.button_editor(ui)));
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(ui.style()).inner_margin(16))
             .show(ui, |ui| {
-                self.layer_settings(ui);
-                ui.add_space(14.0);
-                self.grid(ui);
-                ui.add_space(18.0);
-                self.general(ui);
+                scroll(ui, |ui| {
+                    self.layer_settings(ui);
+                    ui.add_space(14.0);
+                    self.grid(ui);
+                });
             });
     }
 
@@ -362,19 +382,17 @@ impl Editor {
         let count = self.settings.layers.len();
         let mut remove = false;
         let mut swap = None;
-        let mut renamed = None;
+        let mut renamed = false;
         let layer = &mut self.settings.layers[self.layer];
         ui.horizontal(|ui| {
             ui.label("Name");
             let response = ui.add(egui::TextEdit::singleline(&mut layer.name).desired_width(140.0));
-            if response.gained_focus() {
-                self.renaming = Some(layer.name.clone());
+            // A name left empty is still being changed, so what it was before stays known.
+            let unfinished = matches!(&self.renaming, Some((i, _)) if *i == self.layer);
+            if response.gained_focus() && !unfinished {
+                self.renaming = Some((self.layer, layer.name.clone()));
             }
-            if response.lost_focus()
-                && let Some(old) = self.renaming.take()
-            {
-                renamed = Some((old, layer.name.clone()));
-            }
+            renamed = response.lost_focus();
             ui.add_space(8.0);
             ui.label("Colour");
             ui.color_edit_button_srgb(&mut layer.color);
@@ -400,17 +418,46 @@ impl Editor {
                 remove = true;
             }
         });
-        if let Some((old, new)) = renamed {
-            self.rename_layer_references(&old, &new);
+        if renamed || swap.is_some() || remove {
+            self.finish_layer_rename();
         }
         if let Some(other) = swap {
+            self.renaming = None;
             self.settings.layers.swap(self.layer, other);
             self.layer = other;
         }
         if remove {
+            self.renaming = None;
             self.settings.layers.remove(self.layer);
             self.layer = self.layer.min(self.settings.layers.len() - 1);
         }
+    }
+
+    fn finish_renames(&mut self) {
+        self.finish_layer_rename();
+        self.shows.finish_rename(&mut self.settings);
+    }
+
+    fn finish_layer_rename(&mut self) {
+        let Some((layer, old)) = self.renaming.clone() else {
+            return;
+        };
+        let Some(new) = self.settings.layers.get(layer).map(|l| l.name.clone()) else {
+            self.renaming = None;
+            return;
+        };
+        if !new.trim().is_empty() {
+            self.rename_layer_references(&old, &new);
+            self.renaming = None;
+        }
+    }
+
+    /// Keeps the selections valid after the settings were swapped for others.
+    fn settings_replaced(&mut self) {
+        self.layer = self.layer.min(self.settings.layers.len() - 1);
+        self.renaming = None;
+        self.recording = None;
+        self.shows.forget_rename();
     }
 
     /// Points actions that went to layer `old` at its new name, unless another layer still
@@ -479,41 +526,6 @@ impl Editor {
         }
     }
 
-    fn general(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new(RichText::new("General").strong())
-            .default_open(false)
-            .show(ui, |ui| {
-                egui::Grid::new("general")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Hold time");
-                        ui.add(
-                            egui::Slider::new(&mut self.settings.hold_ms, HOLD_MS_RANGE)
-                                .step_by(50.0)
-                                .suffix(" ms"),
-                        )
-                        .on_hover_text("How long a button is held for its hold action.");
-                        ui.end_row();
-                        ui.label("Layer box");
-                        ui.add(
-                            egui::Slider::new(
-                                &mut self.settings.overlay_seconds,
-                                OVERLAY_SECONDS_RANGE,
-                            )
-                            .logarithmic(true)
-                            .max_decimals(1)
-                            .suffix(" s"),
-                        )
-                        .on_hover_text("How long the layer box stays on screen.");
-                        ui.end_row();
-                        ui.label("Number mode colour");
-                        ui.color_edit_button_srgb(&mut self.settings.numbers_color);
-                        ui.end_row();
-                    });
-            });
-    }
-
     fn button_editor(&mut self, ui: &mut egui::Ui) {
         let hold_ms = self.settings.hold_ms;
         ui.heading(BUTTON_TITLES[self.button]);
@@ -545,9 +557,10 @@ impl Editor {
             .iter()
             .map(|l| l.name.clone())
             .collect();
-        let recording = self.recording == Some(part);
+        let recording = matches!(&self.recording, Some((p, _)) if *p == part);
         let mut start_recording = false;
         let button = &mut self.settings.layers[self.layer].buttons[self.button];
+        let has_hold = button.hold.kind != ActionType::Nothing;
         let action = match part {
             Part::Tap => &mut button.tap,
             Part::Hold => &mut button.hold,
@@ -566,6 +579,8 @@ impl Editor {
         if action.kind != before {
             // Layer switching and number mode work straight away; the others need a value.
             let ready = matches!(action.kind, ActionType::Layer | ActionType::Numbers);
+            action.args.clear();
+            action.keep_down = false;
             action.value = match action.kind {
                 ActionType::Layer => config::NEXT_LAYER.into(),
                 _ => String::new(),
@@ -610,6 +625,39 @@ impl Editor {
                         action.value = key.clone();
                     }
                 });
+                if part == Part::Tap && (!has_hold || action.keep_down) {
+                    ui.checkbox(&mut action.keep_down, "Keep the keys down while held")
+                        .on_hover_text(
+                            "For push-to-talk and games. Other keys are pressed and let go at \
+                             once.",
+                        );
+                }
+                if action.keep_down && has_hold {
+                    ui.label(
+                        RichText::new(
+                            "A button with a hold action can't also keep keys down. Untick this, \
+                             or set Hold to Nothing.",
+                        )
+                        .small()
+                        .color(ERROR),
+                    );
+                }
+            }
+            ActionType::Text => {
+                ui.add(
+                    egui::TextEdit::multiline(&mut action.value)
+                        .hint_text("Text to type")
+                        .desired_rows(3)
+                        .desired_width(270.0),
+                );
+                ui.label(
+                    RichText::new(
+                        "Typed wherever the cursor is. Don't put passwords here: the settings \
+                         file isn't encrypted.",
+                    )
+                    .small()
+                    .color(HINT),
+                );
             }
             ActionType::Run | ActionType::Note => {
                 let note = action.kind == ActionType::Note;
@@ -630,10 +678,24 @@ impl Editor {
                         action.value = path;
                     }
                 });
+                if !note {
+                    ui.horizontal(|ui| {
+                        ui.label("Arguments");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut action.args)
+                                .hint_text("Optional")
+                                .desired_width(180.0),
+                        )
+                        .on_hover_text(
+                            "What the program is started with, such as a file to open. Put \
+                             quotes around a path with spaces.",
+                        );
+                    });
+                }
                 if note {
                     ui.label(
                         RichText::new(
-                            "Opens the file; pressing again saves and closes it. \
+                            "Opens the file; pressing again saves and closes it, and only it. \
                              A missing file is created.",
                         )
                         .small()
@@ -696,53 +758,38 @@ impl Editor {
         }
 
         if start_recording {
-            self.recording = if recording { None } else { Some(part) };
+            // The old recorder goes first, since both share one hook.
+            self.recording = None;
+            if !recording {
+                match Recorder::start(ui.ctx()) {
+                    Ok(recorder) => self.recording = Some((part, recorder)),
+                    Err(e) => self.status = Some((e, true)),
+                }
+            }
         }
     }
 
-    /// While recording, the next key pressed (with its modifiers) becomes the action's keys.
-    fn record_keys(&mut self, ctx: &egui::Context) {
-        let Some(part) = self.recording else { return };
-        let pressed = ctx.input(|i| {
-            i.events.iter().find_map(|event| match event {
-                // Ctrl, Shift and Alt arrive as keys of their own; wait for the key they go with.
-                Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if !is_modifier(*key) => Some((*key, *modifiers)),
-                _ => None,
-            })
-        });
-        let Some((key, modifiers)) = pressed else {
+    /// Gives the action the keys once they're recorded.
+    fn record_keys(&mut self) {
+        let Some((part, recorded)) = self
+            .recording
+            .as_ref()
+            .and_then(|(part, recorder)| Some((*part, recorder.finished()?)))
+        else {
             return;
         };
         self.recording = None;
-        if key == Key::Escape && modifiers.is_none() {
-            return;
-        }
-        let mut combo = String::new();
-        for (held, name) in [
-            (modifiers.ctrl, "Ctrl+"),
-            (modifiers.shift, "Shift+"),
-            (modifiers.alt, "Alt+"),
-        ] {
-            if held {
-                combo.push_str(name);
+        let combo = match recorded {
+            Recorded::Keys(combo) => combo,
+            Recorded::Cancelled => return,
+            Recorded::Unknown => {
+                self.status = Some((
+                    "MiniBoard can't press that key; pick another one.".into(),
+                    true,
+                ));
+                return;
             }
-        }
-        combo.push_str(key.name());
-        if KeyCombo::parse(&combo).is_err() {
-            self.status = Some((
-                format!(
-                    "{} can't be pressed by MiniBoard yet; pick another key.",
-                    key.name()
-                ),
-                true,
-            ));
-            return;
-        }
+        };
         let button = &mut self.settings.layers[self.layer].buttons[self.button];
         let action = match part {
             Part::Tap => &mut button.tap,
@@ -798,7 +845,7 @@ impl Editor {
                     .clicked()
                 {
                     self.settings = self.saved.clone();
-                    self.layer = self.layer.min(self.settings.layers.len() - 1);
+                    self.settings_replaced();
                     self.status = None;
                 }
             });
@@ -807,6 +854,7 @@ impl Editor {
 
     /// Saves when every action is complete; true when saved.
     fn save(&mut self) -> bool {
+        self.finish_renames();
         let result = self
             .settings
             .to_config()
@@ -936,20 +984,6 @@ fn tile_text(tap: &ActionSettings, hold: &ActionSettings) -> String {
     }
 }
 
-fn is_modifier(key: Key) -> bool {
-    matches!(
-        key,
-        Key::ShiftLeft
-            | Key::ShiftRight
-            | Key::ControlLeft
-            | Key::ControlRight
-            | Key::AltLeft
-            | Key::AltRight
-            | Key::SuperLeft
-            | Key::SuperRight
-    )
-}
-
 fn suggested_label(kind: ActionType, value: &str) -> String {
     let value = value.trim();
     match kind {
@@ -967,6 +1001,13 @@ fn suggested_label(kind: ActionType, value: &str) -> String {
             None => LayerTarget::title(value),
         },
         ActionType::Numbers => "123".into(),
+        ActionType::Text => value
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(TEXT_LABEL_LENGTH)
+            .collect(),
         _ => value.to_string(),
     }
 }
@@ -1000,6 +1041,13 @@ pub(crate) fn capitalise(text: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// Lets a page scroll when it's taller than the window.
+fn scroll(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, contents);
 }
 
 /// A small filled circle in the layer's colour, before its name.
@@ -1084,11 +1132,13 @@ mod tests {
             label: "Shot".into(),
             kind: ActionType::Keys,
             value: "F13".into(),
+            ..Default::default()
         };
         let hold = ActionSettings {
             label: "Region".into(),
             kind: ActionType::Keys,
             value: "F16".into(),
+            ..Default::default()
         };
         assert_eq!(tile_text(&tap, &hold), "Shot\nHold: Region");
         assert_eq!(tile_text(&ActionSettings::default(), &hold), "Hold: Region");

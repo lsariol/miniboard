@@ -1,21 +1,22 @@
-//! The click-through box on the main monitor that shows the layer and what each button does.
+//! The click-through box in a corner of the screen that shows the layer and what each button does.
 
 use std::cell::{Cell, RefCell};
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
     CreateCompatibleDC, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET,
     DEFAULT_PITCH, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, EndPaint, GetDC, GetMonitorInfoW,
-    GetStockObject, HDC, HFONT, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MonitorFromPoint, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, ReleaseDC, RoundRect, SRCCOPY,
-    SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
+    DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, EndPaint, EnumDisplayMonitors,
+    GetDC, GetMonitorInfoW, GetStockObject, HDC, HFONT, HMONITOR, InvalidateRect,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromPoint, NULL_PEN,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, ReleaseDC, RoundRect, SRCCOPY, SelectObject, SetBkMode,
+    SetTextColor, SetWindowRgn, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -23,16 +24,17 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetClientRect, GetMessageW,
-    HTTRANSPARENT, HWND_TOPMOST, KillTimer, LWA_ALPHA, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetLayeredWindowAttributes,
-    SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos,
+    GetMessageW, HTTRANSPARENT, HWND_TOPMOST, KillTimer, LWA_ALPHA, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WM_APP,
+    WM_CLOSE, WM_DESTROY, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::actions::wide;
 use crate::board::{BUTTON_COUNT, Rgb};
+use crate::config::{Corner, Screen};
 
 const CLASS: &str = "MiniBoardOverlay";
 const WM_SHOW_VIEW: u32 = WM_APP + 1;
@@ -54,17 +56,42 @@ const BACKGROUND: Rgb = [28, 28, 32];
 const CELL: Rgb = [50, 50, 58];
 const EMPTY_CELL: Rgb = [38, 38, 44];
 const TEXT: Rgb = [235, 235, 235];
-const ERROR: Rgb = [255, 80, 80];
+const PROBLEM: Rgb = [255, 80, 80];
+const NEWS: Rgb = [90, 200, 120];
 
 pub enum View {
     /// A layer or number mode: a title and one label per button.
     Grid {
         title: String,
         accent: Rgb,
-        cells: [String; BUTTON_COUNT],
+        cells: Box<[String; BUTTON_COUNT]>,
+        /// Buttons that lead elsewhere, shown in the accent colour as on the board.
+        bright: [bool; BUTTON_COUNT],
     },
-    /// A problem to report, such as a settings error.
-    Message { title: String, body: String },
+    Message {
+        title: String,
+        body: String,
+        /// Something is wrong, such as a settings error.
+        problem: bool,
+    },
+}
+
+impl View {
+    pub fn problem(title: &str, body: String) -> View {
+        View::Message {
+            title: title.into(),
+            body,
+            problem: true,
+        }
+    }
+
+    pub fn news(title: String, body: String) -> View {
+        View::Message {
+            title,
+            body,
+            problem: false,
+        }
+    }
 }
 
 struct Shown {
@@ -74,14 +101,32 @@ struct Shown {
 
 static PENDING: Mutex<Option<(View, Duration)>> = Mutex::new(None);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Until when a message is on screen.
+static MESSAGE_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+static PLACE: Mutex<(Corner, Screen)> = Mutex::new((Corner::TopRight, Screen::Main));
 
 thread_local! {
     static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
     static ALPHA: Cell<u8> = const { Cell::new(0) };
 }
 
+/// Where the box appears from now on. Messages use the usual corner when it has none.
+pub fn set_place(corner: Option<Corner>, screen: Screen) {
+    *PLACE.lock().unwrap_or_else(|e| e.into_inner()) = (corner.unwrap_or_default(), screen);
+}
+
+/// Shows a view, unless that would cover a message nobody has had time to read.
+pub fn show_unless_message(view: View, duration: Duration) {
+    let until = *MESSAGE_UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+    if until.is_none_or(|until| Instant::now() >= until) {
+        show(view, duration);
+    }
+}
+
 /// Shows a view for `duration`, then fades it out. Callable from any thread.
 pub fn show(view: View, duration: Duration) {
+    *MESSAGE_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) =
+        matches!(view, View::Message { .. }).then(|| Instant::now() + duration);
     *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((view, duration));
     let window = WINDOW.load(Ordering::Acquire) as HWND;
     if !window.is_null() {
@@ -195,7 +240,8 @@ unsafe extern "system" fn window_proc(
 
 fn present(window: HWND, view: View, duration: Duration) {
     unsafe {
-        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let (corner, screen) = *PLACE.lock().unwrap_or_else(|e| e.into_inner());
+        let monitor = find_monitor(screen);
         let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
         GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
         let scale = dpi_x as f32 / 96.0;
@@ -212,15 +258,18 @@ fn present(window: HWND, view: View, duration: Duration) {
                 px(PAD * 2.0 + HEADER) + measure_body(window, body, scale)
             }
         };
-        SetWindowPos(
-            window,
-            HWND_TOPMOST,
+        let (left, top) = (work.left + px(MARGIN), work.top + px(MARGIN));
+        let (right, bottom) = (
             work.right - width - px(MARGIN),
-            work.top + px(MARGIN),
-            width,
-            height,
-            SWP_NOACTIVATE,
+            work.bottom - height - px(MARGIN),
         );
+        let (x, y) = match corner {
+            Corner::TopLeft => (left, top),
+            Corner::TopRight => (right, top),
+            Corner::BottomLeft => (left, bottom),
+            Corner::BottomRight => (right, bottom),
+        };
+        SetWindowPos(window, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
         SetWindowRgn(
             window,
             CreateRoundRectRgn(
@@ -247,6 +296,57 @@ fn present(window: HWND, view: View, duration: Duration) {
             None,
         );
     }
+}
+
+/// The monitor to use, or the main one when that one isn't connected.
+fn find_monitor(screen: Screen) -> HMONITOR {
+    let mut point = POINT { x: 0, y: 0 };
+    match screen {
+        Screen::Main => {}
+        Screen::Mouse => unsafe {
+            GetCursorPos(&mut point);
+        },
+        Screen::Number(wanted) => {
+            if let Some((monitor, _)) = monitors().into_iter().find(|(_, n)| *n == wanted) {
+                return monitor;
+            }
+        }
+    }
+    unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY) }
+}
+
+/// The connected screens' numbers, in order; for the settings window.
+pub fn screen_numbers() -> Vec<u32> {
+    let mut numbers: Vec<u32> = monitors().into_iter().map(|(_, n)| n).collect();
+    numbers.sort_unstable();
+    numbers
+}
+
+/// Each connected monitor with the number at the end of its name, such as \\.\DISPLAY2.
+fn monitors() -> Vec<(HMONITOR, u32)> {
+    unsafe extern "system" fn visit(monitor: HMONITOR, _: HDC, _: *mut RECT, found: LPARAM) -> i32 {
+        let mut info: MONITORINFOEXW = unsafe { zeroed() };
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()) } != 0 {
+            let name = String::from_utf16_lossy(&info.szDevice);
+            let name = name.trim_end_matches('\0');
+            let digits = name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            if let Ok(number) = name[digits..].parse() {
+                unsafe { &mut *(found as *mut Vec<(HMONITOR, u32)>) }.push((monitor, number));
+            }
+        }
+        1
+    }
+    let mut found = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            null(),
+            Some(visit),
+            &mut found as *mut Vec<(HMONITOR, u32)> as LPARAM,
+        )
+    };
+    found
 }
 
 fn fade_step(window: HWND) {
@@ -325,7 +425,9 @@ fn draw(dc: HDC, view: &View, scale: f32) {
 
         let (title, accent) = match view {
             View::Grid { title, accent, .. } => (title.as_str(), *accent),
-            View::Message { title, .. } => (title.as_str(), ERROR),
+            View::Message { title, problem, .. } => {
+                (title.as_str(), if *problem { PROBLEM } else { NEWS })
+            }
         };
         // The title row sits above the grid, leaving a small gap.
         let (band_top, band_bottom) = (px(PAD), px(PAD + HEADER - 8.0));
@@ -358,7 +460,12 @@ fn draw(dc: HDC, view: &View, scale: f32) {
 
         SelectObject(dc, cell_font);
         match view {
-            View::Grid { accent, cells, .. } => {
+            View::Grid {
+                accent,
+                cells,
+                bright,
+                ..
+            } => {
                 let cell_width = (WIDTH - PAD * 2.0 - GAP * 2.0) / 3.0;
                 for (i, label) in cells.iter().enumerate() {
                     let (row, col) = ((i / 3) as f32, (i % 3) as f32);
@@ -370,7 +477,7 @@ fn draw(dc: HDC, view: &View, scale: f32) {
                         right: px(left + cell_width),
                         bottom: px(top + CELL_HEIGHT),
                     };
-                    let fill = if i == 0 {
+                    let fill = if bright[i] {
                         blend(*accent, BACKGROUND, 0.45)
                     } else if label.is_empty() {
                         EMPTY_CELL
@@ -493,4 +600,21 @@ fn blend(a: Rgb, b: Rgb, amount: f32) -> Rgb {
 
 fn colorref(c: Rgb) -> u32 {
     c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_screen_can_be_found_by_number() {
+        for number in screen_numbers() {
+            assert!(!find_monitor(Screen::Number(number)).is_null());
+        }
+        // One that isn't connected falls back to the main screen.
+        assert_eq!(
+            find_monitor(Screen::Number(9999)),
+            find_monitor(Screen::Main)
+        );
+    }
 }

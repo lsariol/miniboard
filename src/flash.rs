@@ -7,13 +7,16 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hidapi::{HidApi, HidDevice};
+use hidapi::{DeviceInfo, HidApi, HidDevice};
 
 use crate::board::{Board, PRODUCT_ID, RAW_USAGE_PAGE, VENDOR_ID};
+use crate::instance::NamedMutex;
 
 const BOOT_VENDOR_ID: u16 = 0x16C0;
 const BOOT_PRODUCT_ID: u16 = 0x05DF;
 const BOOT_PRODUCT: &str = "HIDBoot";
+/// Exists while a settings window is flashing, so the running copy leaves the board alone.
+const FLASHING: &str = "Local\\MiniBoardFlashing";
 const BLOCK: usize = 128;
 // Every feature report is sent at the longest report's size (1 + 3 + 128), as Windows expects.
 const REPORT_SIZE: usize = 1 + 3 + BLOCK;
@@ -53,7 +56,7 @@ impl Firmware {
             let at = |e: &str| format!("Firmware: line {} of the file {e}", n + 1);
             let record = line
                 .strip_prefix(':')
-                .filter(|r| r.len() >= 10 && r.len() % 2 == 0)
+                .filter(|r| r.is_ascii() && r.len() >= 10 && r.len() % 2 == 0)
                 .and_then(|r| {
                     (0..r.len())
                         .step_by(2)
@@ -115,17 +118,30 @@ impl Firmware {
     }
 }
 
+/// Says flashing is under way for as long as the value lives.
+pub fn begin() -> Option<NamedMutex> {
+    NamedMutex::create(FLASHING)
+}
+
+pub fn in_progress() -> bool {
+    NamedMutex::exists(FLASHING)
+}
+
+/// Whether this is the board in flashing mode. Its USB ID is shared by many small USB
+/// devices, so the name must match too.
+fn is_bootloader(device: &DeviceInfo) -> bool {
+    device.vendor_id() == BOOT_VENDOR_ID
+        && device.product_id() == BOOT_PRODUCT_ID
+        && device.product_string() == Some(BOOT_PRODUCT)
+}
+
 /// Looks at what is plugged in.
 pub fn find() -> Found {
     let Ok(api) = HidApi::new() else {
         return Found::Nothing;
     };
     let devices: Vec<_> = api.device_list().collect();
-    if devices.iter().any(|d| {
-        d.vendor_id() == BOOT_VENDOR_ID
-            && d.product_id() == BOOT_PRODUCT_ID
-            && d.product_string() == Some(BOOT_PRODUCT)
-    }) {
+    if devices.iter().any(|d| is_bootloader(d)) {
         return Found::Bootloader;
     }
     let board: Vec<_> = devices
@@ -219,7 +235,10 @@ fn open_bootloader() -> Result<(HidDevice, usize), String> {
 fn try_open_bootloader() -> Result<(HidDevice, usize), String> {
     let api = HidApi::new().map_err(|e| e.to_string())?;
     let device = api
-        .open(BOOT_VENDOR_ID, BOOT_PRODUCT_ID)
+        .device_list()
+        .find(|d| is_bootloader(d))
+        .ok_or("it isn't plugged in")?
+        .open_device(&api)
         .map_err(|e| e.to_string())?;
     let mut info = [0u8; REPORT_SIZE];
     info[0] = 1;
@@ -280,6 +299,7 @@ mod tests {
                 .contains("ends early")
         );
         assert!(Firmware::from_hex("hello").is_err());
+        assert!(Firmware::from_hex(":0é0000000aa").is_err());
     }
 
     #[test]

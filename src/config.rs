@@ -26,6 +26,8 @@ pub const NEXT_LAYER: &str = "next";
 const PREVIOUS_LAYER: &str = "previous";
 pub const HOLD_MS_RANGE: std::ops::RangeInclusive<u64> = 150..=3000;
 pub const OVERLAY_SECONDS_RANGE: std::ops::RangeInclusive<f32> = 0.5..=60.0;
+/// Percent; below this the LEDs are barely lit.
+pub const BRIGHTNESS_RANGE: std::ops::RangeInclusive<u8> = 10..=100;
 
 const HEADER: &str = r#"# MiniBoard settings. Saving this file applies the changes right away. They can
 # also be changed in the settings window: right-click the tray icon, Settings.
@@ -37,7 +39,10 @@ const HEADER: &str = r#"# MiniBoard settings. Saving this file applies the chang
 #
 # Each button does one of these:
 #   tm = { label = "Screenshot", keys = "F13" }            presses keys, such as "Ctrl+Shift+F10"
-#   tm = { label = "Calculator", run = "calc.exe" }        opens a program, file or web address
+#   tm = { label = "Calculator", run = "calc.exe" }        opens a program, file or web address;
+#                                                          args = "..." is passed to a program
+#   tm = { label = "Email", text = "me@example.com" }      types text; not for passwords, since
+#                                                          this file isn't encrypted
 #   tm = { label = "Quick note", note = 'C:\notes.txt' }   opens a text file, or saves and closes it
 #   tm = { label = "Rainbow", effect = "rainbow" }         starts a light show; press again to stop
 #   tl = { label = "Next layer", layer = "next" }          switches layer: "next", "previous" or a
@@ -53,6 +58,15 @@ const HEADER: &str = r#"# MiniBoard settings. Saving this file applies the chang
 #   tm = { label = "Screenshot", keys = "F13", hold = { label = "Region", keys = "F16" } }
 # Its tap action then runs when the button is let go, instead of when pressed.
 #
+# keep_down = true keeps a button's keys down until it's let go, for push-to-talk and
+# games. It needs a button without a hold action:
+#   tm = { label = "Talk", keys = "F13", keep_down = true }
+#
+# The layer box shows what each button does when the layer changes:
+#   layer_box = "top right"      or "top left", "bottom left", "bottom right", "off"
+#   layer_box_screen = "main"    or "mouse" for the screen the mouse is on, or a screen's
+#                                number, such as "2"
+#
 # Light shows: rainbow, raindrops, comet, fire, aurora, fireworks, tree, candy
 # cane, and the ones under [[shows]], made on the settings window's Light shows
 # page. Raindrops, fireworks and tree also answer button presses.
@@ -64,6 +78,8 @@ const HEADER: &str = r#"# MiniBoard settings. Saving this file applies the chang
 #   lighting = "aurora"          a light show
 # The line at the top is for the whole board; a layer can have its own.
 # keep_shows_running = false stops a show a button started when the layer changes.
+# brightness goes from 10 to 100 and applies to everything the board shows.
+# lights_off_when_locked = false keeps the lights on while the PC is locked.
 #
 # F13 to F24 are keys no keyboard has, so they never clash with anything. To
 # use one as a hotkey in another app, click that app's hotkey box and press
@@ -81,19 +97,31 @@ blocks = [
 ]
 
 [[layers]]
-name = "Main"
+name = "Media"
 color = [0, 90, 255]
-mr = { label = "ShareX GIF", keys = "F14" }
-bl = { label = "Quick note", note = '%USERPROFILE%\Documents\QuickNotes.txt' }
-bm = { label = "Nvidia clip", keys = "F15" }
-br = { label = "Screenshot", keys = "F13", hold = { label = "Region", keys = "F16" } }
+tm = { label = "Volume up", keys = "VolumeUp" }
+tr = { label = "Mute", keys = "Mute" }
+ml = { label = "Previous", keys = "PrevTrack" }
+mm = { label = "Play / pause", keys = "PlayPause" }
+mr = { label = "Next", keys = "NextTrack" }
+bl = { label = "Calculator", run = "calc.exe" }
+bm = { label = "Volume down", keys = "VolumeDown" }
+br = { label = "Snip", keys = "Win+Shift+S", hold = { label = "Screenshot", keys = "Win+PrintScreen" } }
 
 [[layers]]
-name = "Green"
+name = "Editing"
 color = [0, 200, 60]
+tm = { label = "Undo", keys = "Ctrl+Z" }
+tr = { label = "Redo", keys = "Ctrl+Y" }
+ml = { label = "Cut", keys = "Ctrl+X" }
+mm = { label = "Copy", keys = "Ctrl+C" }
+mr = { label = "Paste", keys = "Ctrl+V" }
+bl = { label = "Select all", keys = "Ctrl+A" }
+bm = { label = "Find", keys = "Ctrl+F" }
+br = { label = "Save", keys = "Ctrl+S" }
 
 [[layers]]
-name = "Pink"
+name = "Lights"
 color = [255, 40, 160]
 tm = { label = "Xmas tree", effect = "tree" }
 tr = { label = "Candy cane", effect = "candy cane" }
@@ -114,11 +142,17 @@ struct FileSettings {
     hold_ms: u64,
     #[serde(default = "default_overlay_seconds")]
     overlay_seconds: f32,
+    layer_box: Option<String>,
+    layer_box_screen: Option<String>,
     #[serde(default = "default_numbers_color")]
     numbers_color: Rgb,
     lighting: Option<FileLighting>,
-    #[serde(default = "default_keep_shows_running")]
+    #[serde(default = "default_brightness")]
+    brightness: u8,
+    #[serde(default = "default_true")]
     keep_shows_running: bool,
+    #[serde(default = "default_true")]
+    lights_off_when_locked: bool,
     #[serde(default)]
     shows: Vec<FileShow>,
     layers: Vec<FileLayer>,
@@ -147,7 +181,10 @@ struct FileLayer {
 struct FileButton {
     label: Option<String>,
     keys: Option<String>,
+    keep_down: Option<bool>,
+    text: Option<String>,
     run: Option<String>,
+    args: Option<String>,
     note: Option<String>,
     effect: Option<String>,
     layer: Option<String>,
@@ -160,7 +197,10 @@ struct FileButton {
 struct FileAction {
     label: Option<String>,
     keys: Option<String>,
+    keep_down: Option<bool>,
+    text: Option<String>,
     run: Option<String>,
+    args: Option<String>,
     note: Option<String>,
     effect: Option<String>,
     layer: Option<String>,
@@ -175,8 +215,12 @@ enum FileLighting {
     Color(Rgb),
 }
 
-fn default_keep_shows_running() -> bool {
+fn default_true() -> bool {
     true
+}
+
+fn default_brightness() -> u8 {
+    100
 }
 
 fn default_hold_ms() -> u64 {
@@ -197,12 +241,109 @@ fn default_numbers_color() -> Rgb {
 pub struct Settings {
     pub hold_ms: u64,
     pub overlay_seconds: f32,
+    /// None never shows the layer box by itself.
+    pub layer_box: Option<Corner>,
+    pub layer_box_screen: Screen,
     pub numbers_color: Rgb,
     /// The board's lighting; never `Default`.
     pub lighting: LightingSettings,
+    /// Percent, for everything the board shows.
+    pub brightness: u8,
     pub keep_shows_running: bool,
+    pub lights_off_when_locked: bool,
     pub shows: Vec<Show>,
     pub layers: Vec<LayerSettings>,
+}
+
+/// The corner of the screen the layer box and messages appear in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Corner {
+    TopLeft,
+    #[default]
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// The settings file's word for no layer box.
+const NO_LAYER_BOX: &str = "off";
+
+impl Corner {
+    pub const ALL: [Corner; 4] = [
+        Corner::TopLeft,
+        Corner::TopRight,
+        Corner::BottomLeft,
+        Corner::BottomRight,
+    ];
+
+    /// The name in the settings file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Corner::TopLeft => "top left",
+            Corner::TopRight => "top right",
+            Corner::BottomLeft => "bottom left",
+            Corner::BottomRight => "bottom right",
+        }
+    }
+
+    fn from_file(value: Option<String>) -> Result<Option<Corner>, String> {
+        let Some(value) = value else {
+            return Ok(Some(Corner::default()));
+        };
+        let name = value.trim();
+        if name.eq_ignore_ascii_case(NO_LAYER_BOX) {
+            return Ok(None);
+        }
+        Corner::ALL
+            .into_iter()
+            .find(|c| c.name().eq_ignore_ascii_case(name))
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "Settings: layer_box can't be \"{name}\". Use one of: {}, {NO_LAYER_BOX}.",
+                    Corner::ALL.map(Corner::name).join(", ")
+                )
+            })
+    }
+}
+
+/// The screen the layer box and messages appear on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Screen {
+    #[default]
+    Main,
+    /// The one the mouse is on.
+    Mouse,
+    /// By Windows' number; the main one is used while it isn't connected.
+    Number(u32),
+}
+
+impl Screen {
+    /// The value in the settings file.
+    fn name(self) -> String {
+        match self {
+            Screen::Main => "main".into(),
+            Screen::Mouse => "mouse".into(),
+            Screen::Number(n) => n.to_string(),
+        }
+    }
+
+    fn from_file(value: Option<String>) -> Result<Screen, String> {
+        let Some(value) = value else {
+            return Ok(Screen::default());
+        };
+        match value.trim().to_ascii_lowercase().as_str() {
+            "main" => Ok(Screen::Main),
+            "mouse" => Ok(Screen::Mouse),
+            other => match other.parse() {
+                Ok(n) if n > 0 => Ok(Screen::Number(n)),
+                _ => Err(format!(
+                    "Settings: layer_box_screen can't be \"{other}\". Use \"main\", \"mouse\" or a \
+                     screen's number, such as \"2\"."
+                )),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -242,11 +383,12 @@ impl ButtonSettings {
                 label: "Next layer".into(),
                 kind: ActionType::Layer,
                 value: NEXT_LAYER.into(),
+                ..Default::default()
             },
             hold: ActionSettings {
                 label: "123".into(),
                 kind: ActionType::Numbers,
-                value: String::new(),
+                ..Default::default()
             },
         }
     }
@@ -256,9 +398,13 @@ impl ButtonSettings {
 pub struct ActionSettings {
     pub label: String,
     pub kind: ActionType,
-    /// The keys, program, note path, light show or layer, as written in the file; empty
-    /// for number mode.
+    /// The keys, text, program, note path, light show or layer, as written in the file;
+    /// empty for number mode.
     pub value: String,
+    /// What a program is started with.
+    pub args: String,
+    /// Keys stay down until the button is let go.
+    pub keep_down: bool,
 }
 
 /// What the board shows while no button has started a light show.
@@ -316,6 +462,7 @@ pub enum ActionType {
     #[default]
     Nothing,
     Keys,
+    Text,
     Run,
     Note,
     Effect,
@@ -324,9 +471,10 @@ pub enum ActionType {
 }
 
 impl ActionType {
-    pub const ALL: [ActionType; 7] = [
+    pub const ALL: [ActionType; 8] = [
         ActionType::Nothing,
         ActionType::Keys,
+        ActionType::Text,
         ActionType::Run,
         ActionType::Note,
         ActionType::Effect,
@@ -338,6 +486,7 @@ impl ActionType {
         match self {
             ActionType::Nothing => "Nothing",
             ActionType::Keys => "Press keys",
+            ActionType::Text => "Type text",
             ActionType::Run => "Open a program or file",
             ActionType::Note => "Quick note",
             ActionType::Effect => "Light show",
@@ -351,6 +500,7 @@ impl ActionType {
         match self {
             ActionType::Nothing => "",
             ActionType::Keys => "keys",
+            ActionType::Text => "text",
             ActionType::Run => "run",
             ActionType::Note => "note",
             ActionType::Effect => "effect",
@@ -445,7 +595,10 @@ impl Settings {
                 let tap = FileAction {
                     label: button.label,
                     keys: button.keys,
+                    keep_down: button.keep_down,
+                    text: button.text,
                     run: button.run,
+                    args: button.args,
                     note: button.note,
                     effect: button.effect,
                     layer: button.layer,
@@ -466,9 +619,13 @@ impl Settings {
         Ok(Settings {
             hold_ms: file.hold_ms,
             overlay_seconds: file.overlay_seconds,
+            layer_box: Corner::from_file(file.layer_box)?,
+            layer_box_screen: Screen::from_file(file.layer_box_screen)?,
             numbers_color: file.numbers_color,
             lighting: LightingSettings::from_file(file.lighting, LightingSettings::LayerColors),
+            brightness: file.brightness,
             keep_shows_running: file.keep_shows_running,
+            lights_off_when_locked: file.lights_off_when_locked,
             shows,
             layers,
         })
@@ -478,6 +635,20 @@ impl Settings {
     pub fn to_config(&self) -> Result<Config, String> {
         if self.layers.is_empty() {
             return Err("Settings: add at least one layer.".into());
+        }
+        if !HOLD_MS_RANGE.contains(&self.hold_ms) {
+            return Err(format!(
+                "Settings: hold_ms must be between {} and {}.",
+                HOLD_MS_RANGE.start(),
+                HOLD_MS_RANGE.end()
+            ));
+        }
+        if !BRIGHTNESS_RANGE.contains(&self.brightness) {
+            return Err(format!(
+                "Settings: brightness must be between {} and {}.",
+                BRIGHTNESS_RANGE.start(),
+                BRIGHTNESS_RANGE.end()
+            ));
         }
         if !OVERLAY_SECONDS_RANGE.contains(&self.overlay_seconds) {
             return Err("Settings: overlay_seconds must be between 0.5 and 60.".into());
@@ -525,6 +696,12 @@ impl Settings {
                         .check(shows, &names)
                         .map_err(|e| at(" (hold)", e))?,
                 );
+                if button.hold.keep_down || (button.tap.keep_down && hold.is_some()) {
+                    return Err(at(
+                        "",
+                        "keep_down needs a tap action on a button without a hold action.".into(),
+                    ));
+                }
                 if tap.is_some() || hold.is_some() {
                     buttons[i] = Some(Button { tap, hold });
                 }
@@ -549,11 +726,15 @@ impl Settings {
             });
         }
         Ok(Config {
-            hold: Duration::from_millis(self.hold_ms.clamp(150, 3000)),
+            hold: Duration::from_millis(self.hold_ms),
             overlay: Duration::from_secs_f32(self.overlay_seconds),
+            layer_box: self.layer_box,
+            layer_box_screen: self.layer_box_screen,
             numbers_color: self.numbers_color,
             lighting,
+            brightness: (self.brightness as u16 * 255 / 100) as u8,
             keep_shows_running: self.keep_shows_running,
+            lights_off_when_locked: self.lights_off_when_locked,
             shows: self.shows.clone(),
             layers,
         })
@@ -570,13 +751,23 @@ impl Settings {
             "{hold:<27}# how long a button is held for its hold action"
         );
         let _ = writeln!(out, "{overlay:<27}# how long the layer box stays on screen");
+        let corner = self.layer_box.map_or(NO_LAYER_BOX, Corner::name);
+        let _ = writeln!(out, "layer_box = {}", quote(corner));
+        let screen = self.layer_box_screen.name();
+        let _ = writeln!(out, "layer_box_screen = {}", quote(&screen));
         let _ = writeln!(out, "numbers_color = {}", rgb(self.numbers_color));
         let lighting = self
             .lighting
             .to_toml()
             .unwrap_or_else(|| "\"layer colours\"".into());
         let _ = writeln!(out, "lighting = {lighting}");
+        let _ = writeln!(out, "brightness = {}", self.brightness);
         let _ = writeln!(out, "keep_shows_running = {}", self.keep_shows_running);
+        let _ = writeln!(
+            out,
+            "lights_off_when_locked = {}",
+            self.lights_off_when_locked
+        );
         for show in &self.shows {
             let _ = writeln!(out, "\n[[shows]]");
             let _ = writeln!(out, "name = {}", quote(show.name.trim()));
@@ -661,6 +852,7 @@ impl ActionSettings {
         if value.is_empty() {
             return Err(match self.kind {
                 ActionType::Keys => "choose the keys to press.",
+                ActionType::Text => "write the text to type.",
                 ActionType::Run => "choose a program, file or web address.",
                 ActionType::Note => "choose a text file.",
                 ActionType::Layer => "choose the layer to switch to.",
@@ -669,8 +861,16 @@ impl ActionSettings {
             .into());
         }
         Ok(Some(match self.kind {
-            ActionType::Keys => ActionKind::Keys(KeyCombo::parse(value)?),
-            ActionType::Run => ActionKind::Run(expand_env(value)),
+            ActionType::Keys => ActionKind::Keys {
+                combo: KeyCombo::parse(value)?,
+                keep_down: self.keep_down,
+            },
+            // As written: spaces and line ends may be part of it.
+            ActionType::Text => ActionKind::Text(self.value.clone()),
+            ActionType::Run => ActionKind::Run {
+                target: expand_env(value),
+                args: expand_env(self.args.trim()),
+            },
             ActionType::Note => ActionKind::Note(PathBuf::from(expand_env(value))),
             ActionType::Layer => ActionKind::Layer(LayerTarget::find(value, layers)?),
             _ => ActionKind::Show(ShowId::find(value, shows)?),
@@ -688,6 +888,7 @@ fn action_settings(action: FileAction) -> Result<ActionSettings, String> {
     };
     let given = [
         (ActionType::Keys, action.keys),
+        (ActionType::Text, action.text),
         (ActionType::Run, action.run),
         (ActionType::Note, action.note),
         (ActionType::Effect, action.effect),
@@ -701,18 +902,26 @@ fn action_settings(action: FileAction) -> Result<ActionSettings, String> {
         (None, _) => (ActionType::Nothing, String::new()),
         (Some(one), None) => one,
         (Some(_), Some(_)) => {
-            return Err("give only one of keys, run, note, effect, layer or numbers.".into());
+            return Err("give only one of keys, text, run, note, effect, layer or numbers.".into());
         }
     };
     if kind == ActionType::Nothing && action.label.is_some() {
         return Err(
-            "a label needs keys, run, note, effect, layer or numbers to go with it.".into(),
+            "a label needs keys, text, run, note, effect, layer or numbers to go with it.".into(),
         );
+    }
+    if action.args.is_some() && kind != ActionType::Run {
+        return Err("args only goes with run.".into());
+    }
+    if action.keep_down.is_some() && kind != ActionType::Keys {
+        return Err("keep_down only goes with keys.".into());
     }
     Ok(ActionSettings {
         label: action.label.unwrap_or_default(),
         kind,
         value,
+        args: action.args.unwrap_or_default(),
+        keep_down: action.keep_down.unwrap_or_default(),
     })
 }
 
@@ -720,12 +929,23 @@ fn action_fields(action: &ActionSettings) -> String {
     if action.kind == ActionType::Numbers {
         return format!("label = {}, numbers = true", quote(action.label.trim()));
     }
-    format!(
+    let value = match action.kind {
+        ActionType::Text => action.value.as_str(),
+        _ => action.value.trim(),
+    };
+    let mut fields = format!(
         "label = {}, {} = {}",
         quote(action.label.trim()),
         action.kind.field(),
-        quote(action.value.trim())
-    )
+        quote(value)
+    );
+    if action.kind == ActionType::Run && !action.args.trim().is_empty() {
+        let _ = write!(fields, ", args = {}", quote(action.args.trim()));
+    }
+    if action.kind == ActionType::Keys && action.keep_down {
+        fields.push_str(", keep_down = true");
+    }
+    fields
 }
 
 pub(crate) fn rgb(c: Rgb) -> String {
@@ -742,6 +962,7 @@ pub(crate) fn quote(text: &str) -> String {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
             c if c.is_control() => {
                 let _ = write!(out, "\\u{:04X}", c as u32);
             }
@@ -757,11 +978,17 @@ pub(crate) fn quote(text: &str) -> String {
 pub struct Config {
     pub hold: Duration,
     pub overlay: Duration,
+    /// None shows the layer box only when asked for.
+    pub layer_box: Option<Corner>,
+    pub layer_box_screen: Screen,
     pub numbers_color: Rgb,
     /// The board's lighting, for layers without their own.
     pub lighting: Lighting,
+    /// As the board takes it, up to 255.
+    pub brightness: u8,
     /// Whether a show a button started keeps running when the layer changes.
     pub keep_shows_running: bool,
+    pub lights_off_when_locked: bool,
     /// Shows made in the program; each one's place is its slot on the board.
     pub shows: Vec<Show>,
     pub layers: Vec<Layer>,
@@ -796,8 +1023,16 @@ pub struct Action {
 
 #[derive(Clone)]
 pub enum ActionKind {
-    Keys(KeyCombo),
-    Run(String),
+    Keys {
+        combo: KeyCombo,
+        /// Until the button is let go, instead of a quick press.
+        keep_down: bool,
+    },
+    Text(String),
+    Run {
+        target: String,
+        args: String,
+    },
     Note(PathBuf),
     /// Starts a light show, or stops it when it is running.
     Show(ShowId),
@@ -841,9 +1076,13 @@ impl Config {
         Config {
             hold: Duration::from_millis(default_hold_ms()),
             overlay: Duration::from_secs_f32(default_overlay_seconds()),
+            layer_box: Some(Corner::default()),
+            layer_box_screen: Screen::default(),
             numbers_color: default_numbers_color(),
             lighting: Lighting::LayerColors,
+            brightness: 255,
             keep_shows_running: true,
+            lights_off_when_locked: true,
             shows: Vec::new(),
             layers: vec![Layer {
                 name: "No settings".into(),
@@ -873,9 +1112,23 @@ pub fn ensure_exists() -> Result<(), String> {
     save(&Settings::defaults())
 }
 
+/// Where a settings file that couldn't be read is kept when a save replaces it.
+pub fn unreadable_path() -> PathBuf {
+    data_dir().join("config-unreadable.toml")
+}
+
 /// Writes the settings file in one step, so the running copy never reads half of it.
 pub fn save(settings: &Settings) -> Result<(), String> {
     let path = path();
+    if path.exists() && load_settings().is_err() {
+        let kept = unreadable_path();
+        std::fs::copy(&path, &kept).map_err(|e| {
+            format!(
+                "Settings: could not keep a copy of the old file as {} ({e}).",
+                kept.display()
+            )
+        })?;
+    }
     let partial = path.with_extension("toml.saving");
     std::fs::create_dir_all(data_dir())
         .and_then(|_| std::fs::write(&partial, settings.to_toml()))
@@ -1019,10 +1272,66 @@ mod tests {
             label: "Notes".into(),
             kind: ActionType::Run,
             value: r"C:\Users\me\notes.txt".into(),
+            args: "/p \"two words\"".into(),
+            ..Default::default()
         };
+        settings.layers[1].buttons[5].tap = ActionSettings {
+            label: "Sign".into(),
+            kind: ActionType::Text,
+            value: " Bye,\n\t\"Me\" \\o/ ".into(),
+            ..Default::default()
+        };
+        settings.layers[1].buttons[6].tap = ActionSettings {
+            label: "Talk".into(),
+            kind: ActionType::Keys,
+            value: "Ctrl+\\".into(),
+            keep_down: true,
+            ..Default::default()
+        };
+        settings.layer_box = None;
+        settings.layer_box_screen = Screen::Number(2);
+        settings.brightness = 40;
+        settings.lights_off_when_locked = false;
         let text = settings.to_toml();
         assert!(text.contains(r"run = 'C:\Users\me\notes.txt'"));
         assert_eq!(Settings::from_text(&text).unwrap(), settings);
+        settings.layer_box = Some(Corner::BottomLeft);
+        settings.layer_box_screen = Screen::Mouse;
+        assert_eq!(Settings::from_text(&settings.to_toml()).unwrap(), settings);
+        assert!(settings.to_config().is_ok());
+    }
+
+    #[test]
+    fn values_out_of_range_are_errors() {
+        let layer = "[[layers]]\nname = \"A\"\ncolor = [1, 2, 3]\n";
+        for bad in [
+            "hold_ms = 20",
+            "brightness = 5",
+            "overlay_seconds = 0",
+            "layer_box = \"middle\"",
+            "layer_box_screen = \"0\"",
+        ] {
+            let name = bad.split(' ').next().unwrap();
+            let error = parse(&format!("{bad}\n{layer}")).err().unwrap();
+            assert!(error.contains(name), "{error}");
+        }
+    }
+
+    #[test]
+    fn keep_down_needs_a_button_without_a_hold_action() {
+        let layer = |tm: &str| format!("[[layers]]\nname = \"A\"\ncolor = [1, 2, 3]\ntm = {tm}\n");
+        let keys = "label = \"x\", keys = \"F13\"";
+        assert!(parse(&layer(&format!("{{ {keys}, keep_down = true }}"))).is_ok());
+        for bad in [
+            format!("{{ {keys}, keep_down = true, hold = {{ {keys} }} }}"),
+            format!("{{ hold = {{ {keys}, keep_down = true }} }}"),
+            "{ label = \"x\", run = \"calc\", keep_down = true }".into(),
+        ] {
+            assert!(
+                parse(&layer(&bad)).err().unwrap().contains("keep_down"),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -1071,6 +1380,7 @@ mod tests {
             label: "Sea".into(),
             kind: ActionType::Effect,
             value: "ocean".into(),
+            ..Default::default()
         };
         let config = settings.to_config().unwrap();
         let action = config.layers[1].buttons[4]

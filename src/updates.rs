@@ -21,6 +21,7 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
 use crate::actions::wide;
+use crate::overlay::View;
 use crate::{config, editor, log, overlay};
 
 const REPOSITORY: &str = "https://github.com/lsariol/miniboard";
@@ -90,7 +91,7 @@ pub fn hooks() {
 pub fn announce() {
     if let Some(version) = UPDATED_TO.get() {
         log::info(&format!("Updated to {version}."));
-        message(
+        news(
             format!("MiniBoard updated to {version}"),
             format!("What's new: {RELEASES}"),
         );
@@ -130,8 +131,12 @@ fn set_status(status: Status) {
     *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
 }
 
-fn message(title: String, body: String) {
-    overlay::show(overlay::View::Message { title, body }, MESSAGE_TIME);
+fn news(title: String, body: String) {
+    overlay::show(View::news(title, body), MESSAGE_TIME);
+}
+
+fn problem(title: &str, body: String) {
+    overlay::show(View::problem(title, body), MESSAGE_TIME);
 }
 
 /// Starts the daily check, in an installed copy; a copy built from source has nothing to
@@ -203,7 +208,7 @@ fn check(manager: &UpdateManager, saved: &mut Saved, report: bool) -> Duration {
                 _ => Status::CheckFailed,
             });
             if report {
-                message("Couldn't check for updates".into(), e);
+                problem("Couldn't check for updates", e);
             }
             return RETRY_AFTER;
         }
@@ -222,7 +227,7 @@ fn check(manager: &UpdateManager, saved: &mut Saved, report: bool) -> Duration {
             saved.latest = current().into();
             set_status(Status::UpToDate);
             if report {
-                message(
+                news(
                     "MiniBoard is up to date".into(),
                     format!("Version {} is the newest.", current()),
                 );
@@ -242,7 +247,7 @@ fn unannounced(saved: &Saved) -> Option<String> {
 }
 
 fn announce_available(version: &str, saved: &mut Saved) {
-    message(
+    news(
         format!("MiniBoard {version} is available"),
         "To install it, right-click the MiniBoard icon and choose \"Install update\".".into(),
     );
@@ -257,8 +262,8 @@ fn install_update(manager: &UpdateManager, saved: &mut Saved) {
             thread::sleep(Duration::from_millis(200));
         }
         if editor::is_open() {
-            message(
-                "Update not installed".into(),
+            problem(
+                "Update not installed",
                 "The settings window is still open. Close it, then choose \"Install update\" again."
                     .into(),
             );
@@ -271,7 +276,7 @@ fn install_update(manager: &UpdateManager, saved: &mut Saved) {
             saved.latest = current().into();
             save(saved);
             set_status(Status::UpToDate);
-            message(
+            news(
                 "MiniBoard is up to date".into(),
                 format!("Version {} is the newest.", current()),
             );
@@ -279,7 +284,7 @@ fn install_update(manager: &UpdateManager, saved: &mut Saved) {
         }
         Err(e) => {
             log::error(&e);
-            message("Update not installed".into(), e);
+            problem("Update not installed", e);
             return;
         }
     };
@@ -294,7 +299,7 @@ fn install_update(manager: &UpdateManager, saved: &mut Saved) {
             update.Version
         );
         log::error(&e);
-        message("Update not installed".into(), e);
+        problem("Update not installed", e);
         return;
     }
     overlay::close();
@@ -314,7 +319,7 @@ fn download(manager: &UpdateManager) -> Result<Option<VelopackAsset>, String> {
         return Ok(None);
     };
     let version = &info.TargetFullRelease.Version;
-    message(
+    news(
         format!("Downloading MiniBoard {version}"),
         "MiniBoard restarts when it's ready.".into(),
     );
@@ -384,7 +389,7 @@ fn save(saved: &Saved) {
 }
 
 /// Whether this user can write to the folder MiniBoard is installed in; not in an install
-/// for all users, in Program Files.
+/// for all users, in Program Files, which v0.2.0's installer offered.
 fn install_folder_writable() -> bool {
     let Some(root) = std::env::current_exe()
         .ok()
