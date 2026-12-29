@@ -17,14 +17,10 @@ AppPublisherURL=https://github.com/lsariol/miniboard
 AppSupportURL=https://github.com/lsariol/miniboard/issues
 AppUpdatesURL=https://github.com/lsariol/miniboard/releases
 VersionInfoVersion={#NumericVersion}
-; For this user in %LOCALAPPDATA%\Programs, or for all users in Program Files, which
-; needs administrator permission, and again for each update.
+; In %LOCALAPPDATA%\Programs, for this user only, so updates never need an administrator.
 DefaultDirName={autopf}\MiniBoard
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
-; Start with Windows is per user even in an install for all users.
-UsedUserAreasWarning=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
@@ -61,10 +57,6 @@ Filename: "{app}\current\miniboard.exe"; Parameters: "quit"; Flags: runhidden wa
 Type: filesandordirs; Name: "{app}\current"
 Type: filesandordirs; Name: "{app}\packages"
 Type: dirifempty; Name: "{app}"
-; An install for all users can't write to its own folder, so updates download here.
-Type: filesandordirs; Name: "{localappdata}\MiniBoard\packages"; Check: IsAdminInstallMode
-Type: files; Name: "{localappdata}\MiniBoard\Update.exe"; Check: IsAdminInstallMode
-Type: dirifempty; Name: "{localappdata}\MiniBoard"; Check: IsAdminInstallMode
 
 [Code]
 // Whether Windows starts this installed copy at sign-in. The tray menu's Start with
