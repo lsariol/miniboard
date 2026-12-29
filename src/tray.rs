@@ -2,11 +2,14 @@
 
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
@@ -17,12 +20,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
     SMTO_ABORTIFHUNG, SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetMenuDefaultItem,
     TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_COPYDATA,
-    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_POPUP,
+    WM_DEVICECHANGE, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_WTSSESSION_CHANGE, WNDCLASSW,
+    WS_POPUP, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
-use crate::actions::{self, wide};
+use crate::actions::wide;
 use crate::lightshow::SHOW_SIZE;
-use crate::{config, controller, log, overlay, startup, updates};
+use crate::{controller, log, overlay, startup, updates};
 
 const CLASS: &str = "MiniBoardTray";
 const WM_TRAY: u32 = WM_APP + 2;
@@ -32,9 +36,7 @@ const ICON_RESOURCE: usize = 1;
 
 const MENU_LAYER: usize = 1;
 const MENU_SETTINGS: usize = 2;
-const MENU_LOG: usize = 3;
 const MENU_QUIT: usize = 4;
-const MENU_SETTINGS_FILE: usize = 5;
 const MENU_FIRMWARE: usize = 6;
 const MENU_STARTUP: usize = 7;
 const MENU_UPDATE: usize = 8;
@@ -46,9 +48,16 @@ const WM_UPDATE_QUERY: u32 = WM_APP + 3;
 const WM_UPDATE_INSTALL: u32 = WM_APP + 4;
 const QUERY_TIMEOUT_MS: u32 = 1000;
 
+/// The board is plugged in but needs firmware, so the menu offers it.
+static NEEDS_FIRMWARE: AtomicBool = AtomicBool::new(false);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 // Sent when Explorer restarts, which empties the notification area.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+/// Sets whether the menu offers to update the board's firmware. Callable from any thread.
+pub fn set_needs_firmware(needs: bool) {
+    NEEDS_FIRMWARE.store(needs, Ordering::Relaxed);
+}
 
 /// Creates the tray's hidden window and adds the icon; runs on the overlay's thread.
 pub fn create() -> Result<(), String> {
@@ -86,6 +95,10 @@ pub fn create() -> Result<(), String> {
             Ordering::Relaxed,
         );
         add(window);
+        // Without this Windows doesn't say when it's locked; the lights then stay on.
+        if WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) == 0 {
+            log::warn("Tray: Windows won't say when the PC is locked, so the lights stay on.");
+        }
     }
     Ok(())
 }
@@ -159,6 +172,17 @@ unsafe extern "system" fn window_proc(
     }
     if msg == WM_UPDATE_INSTALL {
         updates::install();
+        return 0;
+    }
+    if msg == WM_DEVICECHANGE {
+        controller::wake();
+    }
+    if msg == WM_WTSSESSION_CHANGE {
+        match wparam as u32 {
+            WTS_SESSION_LOCK => controller::set_locked(true),
+            WTS_SESSION_UNLOCK => controller::set_locked(false),
+            _ => {}
+        }
         return 0;
     }
     if msg == WM_TRAY {
@@ -278,7 +302,7 @@ fn confirm_update(window: HWND, version: &str) -> bool {
 
 /// The settings window runs as its own process, so the tray copy stays small.
 /// `page` is an extra argument such as "firmware".
-pub fn open_settings_window(page: Option<&str>) {
+fn open_settings_window(page: Option<&str>) {
     let started = std::env::current_exe().and_then(|exe| {
         std::process::Command::new(exe)
             .arg("settings")
@@ -295,20 +319,15 @@ fn menu(window: HWND) {
         let menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, MENU_LAYER, wide("Show layer").as_ptr());
         AppendMenuW(menu, MF_STRING, MENU_SETTINGS, wide("Settings…").as_ptr());
+        if NEEDS_FIRMWARE.load(Ordering::Relaxed) {
+            AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_FIRMWARE,
+                wide("Update the board's firmware…").as_ptr(),
+            );
+        }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            MENU_SETTINGS_FILE,
-            wide("Edit settings file").as_ptr(),
-        );
-        AppendMenuW(menu, MF_STRING, MENU_LOG, wide("Open log").as_ptr());
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            MENU_FIRMWARE,
-            wide("Flash firmware…").as_ptr(),
-        );
         let startup_flags = if startup::enabled() {
             MF_STRING | MF_CHECKED
         } else {
@@ -367,9 +386,7 @@ fn menu(window: HWND) {
     match chosen {
         MENU_LAYER => controller::request_layer_view(),
         MENU_SETTINGS => open_settings_window(None),
-        MENU_SETTINGS_FILE => actions::open_text(&config::path()),
         MENU_FIRMWARE => open_settings_window(Some("firmware")),
-        MENU_LOG => actions::open_text(&log::path()),
         MENU_STARTUP => {
             if let Err(e) = startup::set(!startup::enabled()) {
                 log::error(&e);

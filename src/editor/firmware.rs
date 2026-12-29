@@ -115,7 +115,11 @@ impl FirmwarePage {
         }
         self.close_refused = false;
         thread::spawn(move || {
-            let outcome = flash_board(&status, &ctx, &firmware);
+            let outcome = {
+                // The running copy would otherwise reach for the board meanwhile.
+                let _flashing = flash::begin();
+                flash_board(&status, &ctx, &firmware)
+            };
             let found = flash::find();
             let mut status = lock(&status);
             status.busy = false;

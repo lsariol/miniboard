@@ -5,15 +5,16 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use miniboard::{actions, board, config, controller, editor, log, overlay, tray, updates};
+use miniboard::actions::wide;
+use miniboard::instance::NamedMutex;
+use miniboard::{board, config, controller, editor, log, overlay, tray, updates};
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
 use windows_sys::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, FreeConsole, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
     SetStdHandle,
 };
-use windows_sys::Win32::System::Threading::{
-    CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
 };
 
 /// Held by the running copy, so only one runs at a time.
@@ -30,7 +31,8 @@ const HELP: &str = concat!(
 Usage: miniboard [command]
 
 Commands:
-  run          Start in the background (the default)
+  run          Start in the background (the default), or open the settings
+               window when MiniBoard is already running
   settings     Open the settings window
   settings firmware
                Open it on the Firmware page, to put firmware on the board
@@ -46,7 +48,7 @@ fn main() -> ExitCode {
     // The installer starts the program with its own arguments; those end here.
     updates::hooks();
     // Without a console of its own, print to the terminal it was started from, if any.
-    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    let terminal = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0;
     // With no console, a crash would vanish without a trace; keep it in the log.
     std::panic::set_hook(Box::new(|info| log::error(&format!("Crash: {info}"))));
 
@@ -74,30 +76,48 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("✗ {e}");
             log::error(&e);
+            // Started from the Start menu, there's nowhere else to say it. The other commands
+            // are for scripts and the installer, which a message box would hold up.
+            if !terminal && matches!(command.as_deref(), None | Some("run" | "settings")) {
+                show_error(&e);
+            }
             ExitCode::FAILURE
         }
     }
 }
 
+fn show_error(text: &str) {
+    let (text, title) = (wide(text), wide("MiniBoard"));
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+        )
+    };
+}
+
 fn run() -> Result<(), String> {
-    let name = actions::wide(MUTEX);
-    let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-    if mutex.is_null() || unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        return Err("MiniBoard is already running. Use \"miniboard quit\" to stop it.".into());
-    }
+    let Some(_running) = NamedMutex::create(MUTEX) else {
+        eprintln!("MiniBoard is already running; opening its settings.");
+        return settings(editor::Page::Buttons);
+    };
     detach_console();
     config::ensure_exists()?;
     overlay::create()?;
     tray::create()?;
-    std::thread::spawn(controller::run);
     log::info("Started.");
+    // Before the controller starts, so a settings error is shown over it, not under.
     updates::announce();
+    std::thread::spawn(controller::run);
     updates::start();
     overlay::message_loop();
     tray::remove();
     editor::close_open();
+    controller::stop();
+    board::log_retries();
     // Without this the board would wait 3 seconds, then reconnect, before showing it's offline.
-    controller::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut board) = board::Board::open() {
         let _ = board.goodbye();
     }
@@ -129,7 +149,7 @@ fn quit() -> Result<(), String> {
         return Err("MiniBoard isn't running.".into());
     }
     let deadline = Instant::now() + QUIT_WAIT;
-    while running() || editor::is_open() {
+    while NamedMutex::exists(MUTEX) || editor::is_open() {
         if Instant::now() >= deadline {
             return Err(if editor::is_open() {
                 "The settings window is still open: it's asking about unsaved changes or finishing a flash. Answer it, then try again."
@@ -146,17 +166,6 @@ fn quit() -> Result<(), String> {
         eprintln!("✓ The settings window closed.");
     }
     Ok(())
-}
-
-/// Whether a copy started with `run` is still running: its mutex lasts as long as it does.
-fn running() -> bool {
-    let name = actions::wide(MUTEX);
-    let mutex = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
-    if mutex.is_null() {
-        return false;
-    }
-    unsafe { CloseHandle(mutex) };
-    true
 }
 
 fn bootloader() -> Result<(), String> {

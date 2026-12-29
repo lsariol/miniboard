@@ -31,6 +31,8 @@ pub struct ShowsPage {
     trying: bool,
     try_sent: Option<[u8; SHOW_SIZE]>,
     try_at: Instant,
+    /// A show whose name is being typed, and the name it had, to follow the rename.
+    renaming: Option<(usize, String)>,
 }
 
 impl ShowsPage {
@@ -45,7 +47,29 @@ impl ShowsPage {
             trying: false,
             try_sent: None,
             try_at: Instant::now(),
+            renaming: None,
         }
+    }
+
+    /// Points everything that used a renamed show at its new name. A name that can't be
+    /// used is still being changed, so what it was before stays known.
+    pub fn finish_rename(&mut self, settings: &mut Settings) {
+        let Some((index, old)) = self.renaming.clone() else {
+            return;
+        };
+        let Some(new) = settings.shows.get(index).map(|s| s.name.clone()) else {
+            self.renaming = None;
+            return;
+        };
+        if config::check_show_name(&new, &others(settings, index)).is_ok() {
+            rename_references(settings, &old, &new);
+            self.renaming = None;
+        }
+    }
+
+    /// For when the settings were swapped for others.
+    pub fn forget_rename(&mut self) {
+        self.renaming = None;
     }
 
     /// Stops trying a show on the board; called when the page is left.
@@ -96,23 +120,18 @@ impl ShowsPage {
             .strong(),
         );
         ui.add_space(6.0);
-        for (i, show) in settings.shows.iter().enumerate() {
-            let name = if show.name.trim().is_empty() {
-                "(no name)"
-            } else {
-                show.name.as_str()
-            };
-            if ui.selectable_label(i == self.selected, name).clicked() {
-                self.selected = i;
-                self.restart();
-            }
-        }
-        ui.add_space(10.0);
         let room = settings.shows.len() < SHOW_SLOTS;
-        if ui
-            .add_enabled(room, egui::Button::new("New show"))
-            .clicked()
-        {
+        let (mut new, mut import) = (false, false);
+        ui.horizontal(|ui| {
+            new = ui
+                .add_enabled(room, egui::Button::new("New show"))
+                .clicked();
+            import = ui
+                .add_enabled(room, egui::Button::new("Import…"))
+                .on_hover_text("Adds a show from a .mbshow file someone shared.")
+                .clicked();
+        });
+        if new {
             let name = unique_name("New show", &settings.shows);
             settings.shows.push(Show {
                 name,
@@ -121,12 +140,7 @@ impl ShowsPage {
             self.selected = settings.shows.len() - 1;
             self.restart();
         }
-        if ui
-            .add_enabled(room, egui::Button::new("Import…"))
-            .on_hover_text("Adds a show from a .mbshow file someone shared.")
-            .clicked()
-            && let Some(path) = pick_file(SHOW_FILTER)
-        {
+        if import && let Some(path) = pick_file(SHOW_FILTER) {
             let read = std::fs::read_to_string(&path)
                 .map_err(|e| format!("Could not read {path} ({e})."))
                 .and_then(|text| Show::from_text(&text));
@@ -153,6 +167,20 @@ impl ShowsPage {
             .small()
             .color(HINT),
         );
+        ui.add_space(10.0);
+        super::scroll(ui, |ui| {
+            for (i, show) in settings.shows.iter().enumerate() {
+                let name = if show.name.trim().is_empty() {
+                    "(no name)"
+                } else {
+                    show.name.as_str()
+                };
+                if ui.selectable_label(i == self.selected, name).clicked() {
+                    self.selected = i;
+                    self.restart();
+                }
+            }
+        });
     }
 
     fn editor(
@@ -166,12 +194,15 @@ impl ShowsPage {
         ui.horizontal(|ui| {
             ui.label("Name");
             let before = settings.shows[index].name.clone();
-            ui.add(
+            let response = ui.add(
                 egui::TextEdit::singleline(&mut settings.shows[index].name).desired_width(170.0),
             );
-            let after = settings.shows[index].name.clone();
-            if after != before {
-                rename_references(settings, &before, &after);
+            let unfinished = matches!(&self.renaming, Some((i, _)) if *i == index);
+            if response.gained_focus() && !unfinished {
+                self.renaming = Some((index, before));
+            }
+            if response.lost_focus() {
+                self.finish_rename(settings);
             }
             ui.add_space(8.0);
             if ui
@@ -195,17 +226,13 @@ impl ShowsPage {
                 delete = true;
             }
         });
-        let others: Vec<Show> = settings
-            .shows
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != index)
-            .map(|(_, s)| s.clone())
-            .collect();
+        let others = others(settings, index);
         if let Err(e) = config::check_show_name(&settings.shows[index].name, &others) {
             ui.label(RichText::new(super::capitalise(&e)).small().color(ERROR));
         }
         if delete {
+            self.finish_rename(settings);
+            self.renaming = None;
             let name = settings.shows.remove(index).name;
             let cleared = clear_references(settings, &name);
             self.selected = index.saturating_sub(1);
@@ -501,6 +528,13 @@ fn unique_name(base: &str, shows: &[Show]) -> String {
         .expect("some numbered name is free")
 }
 
+/// Every show but the one at `index`.
+fn others(settings: &Settings, index: usize) -> Vec<Show> {
+    let mut shows = settings.shows.clone();
+    shows.remove(index);
+    shows
+}
+
 /// Points buttons and lighting that named the show by its old name at the new one.
 fn rename_references(settings: &mut Settings, old: &str, new: &str) {
     let old = old.trim();
@@ -585,6 +619,7 @@ mod tests {
             label: "Ocean".into(),
             kind: ActionType::Effect,
             value: "Ocean".into(),
+            ..Default::default()
         };
         settings.layers[2].lighting = LightingSettings::Show("ocean".into());
         rename_references(&mut settings, "Ocean", "Sea");
@@ -596,6 +631,49 @@ mod tests {
         );
         assert_eq!(clear_references(&mut settings, "sea"), 2);
         assert_eq!(settings.layers[1].buttons[4].tap.kind, ActionType::Nothing);
+    }
+
+    /// Types each name in turn, leaving the name box after the ones marked true.
+    fn rename(names: &[(&str, bool)], settings: &mut Settings) {
+        let mut page = ShowsPage::new();
+        for &(name, leave) in names {
+            if page.renaming.is_none() {
+                page.renaming = Some((0, settings.shows[0].name.clone()));
+            }
+            settings.shows[0].name = name.into();
+            if leave {
+                page.finish_rename(settings);
+            }
+        }
+    }
+
+    #[test]
+    fn typing_a_name_never_loses_or_steals_buttons() {
+        let uses = |show: &str| crate::config::ActionSettings {
+            label: "x".into(),
+            kind: ActionType::Effect,
+            value: show.into(),
+            ..Default::default()
+        };
+        let mut start = Settings::defaults();
+        let mut sea = start.shows[0].clone();
+        sea.name = "Sea".into();
+        start.shows.push(sea);
+        start.layers[1].buttons[4].tap = uses("Ocean");
+        start.layers[1].buttons[5].tap = uses("Sea");
+        // Through nothing, a built-in show's name and another show's name.
+        for names in [
+            &[("", true), ("Lake", true)][..],
+            &[("Fire", true), ("Lake", true)],
+            &[("Sea", false), ("Seaweed", false), ("Lake", true)],
+            &[("Sea", true), ("Lake", true)],
+        ] {
+            let mut settings = start.clone();
+            rename(names, &mut settings);
+            assert_eq!(settings.layers[1].buttons[4].tap.value, "Lake");
+            assert_eq!(settings.layers[1].buttons[5].tap.value, "Sea");
+            assert!(settings.to_config().is_ok());
+        }
     }
 
     #[test]

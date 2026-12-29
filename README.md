@@ -10,16 +10,19 @@ programmable buttons, with layers, lighting and light shows.
 
 ## Features
 
-- Each button presses a key combination, opens a program, file or web address,
-  toggles a text note, or starts a light show. Held buttons can do something
-  else.
+- Each button presses a key combination, types text, opens a program, file or
+  web address, toggles a text note, or starts a light show. A button can do
+  something else when held, or keep its keys down for push-to-talk and games.
 - Layers, each with its own colour and actions. Any button can switch to the
   next or previous layer, go straight to one, or turn the pad into a number
   pad. Out of the box the top-left button does it: tap for the next layer,
   hold for numbers.
 - An on-screen box shows the layer and what each button does when the layer
-  changes.
-- A settings window edits everything; saved changes apply straight away.
+  changes. It can go in any corner of any screen, or stay off.
+- A settings window edits everything; saved changes apply straight away. All
+  settings can be exported to one file and imported on another PC.
+- Brightness is adjustable, and the lights go out while the PC sleeps or is
+  locked.
 - The board draws its own light shows. New ones are built from stacked effects,
   previewed on screen, stored on the board and shared as `.mbshow` files.
 - The settings window flashes the firmware, so no other flashing tool is needed.
@@ -63,16 +66,10 @@ put back. A flash that fails can always be tried again.
 
 Download `MiniBoard-win-Setup.exe` from the newest
 [release](https://github.com/lsariol/miniboard/releases/latest) and run it. It
-first asks whether to install for you only or for all users:
-
-- **For you only**, the default, needs no administrator rights and installs to
-  `%LOCALAPPDATA%\Programs\MiniBoard`.
-- **For all users** installs to `C:\Program Files\MiniBoard`. Windows asks for
-  administrator permission when installing, and again for each update.
-
-It then asks where to install, and offers to add MiniBoard to the Start menu and
-start it when Windows starts. When it finishes, MiniBoard starts and its icon
-appears in the notification area.
+installs for your user account, in `%LOCALAPPDATA%\Programs\MiniBoard` unless
+you pick another folder, and needs no administrator rights. It offers to add
+MiniBoard to the Start menu and start it when Windows starts. When it finishes,
+MiniBoard starts and its icon appears in the notification area.
 
 The release also has `MiniBoard-win-Portable.zip`, which runs from any folder
 without installing and updates the same way.
@@ -89,8 +86,18 @@ To put the firmware on a new board:
 3. Click **Flash**. The board restarts as "MiniBoard" when it's done.
 
 Later firmware updates need no button: the Firmware page restarts the board
-into flashing mode by itself, and MiniBoard opens the page when the program
-needs a newer firmware.
+into flashing mode by itself. When the program needs a newer firmware,
+MiniBoard says so on screen, and **Update the board's firmware** appears in the
+icon's menu.
+
+### Using it
+
+Right-click the MiniBoard icon and choose **Settings** to change what the
+buttons do; starting MiniBoard again while it's running opens the settings too.
+Clicking the icon shows what each button does on the current layer.
+
+Windows doesn't let an ordinary program press keys in one that runs as
+administrator, so the buttons do nothing in those windows.
 
 ### Updates
 
@@ -135,6 +142,9 @@ can also be edited by hand, and saving it applies the changes right away. The
 top of the file explains every setting. Saving from the settings window
 rewrites the file, so comments added by hand are not kept.
 
+The **General** page exports all settings, light shows included, to one
+`.mbsettings` file, and imports them again.
+
 A button's action looks like this:
 
 ```toml
@@ -142,6 +152,23 @@ br = { label = "Screenshot", keys = "F13", hold = { label = "Region", keys = "F1
 ```
 
 F13 to F24 are keys no keyboard has, so they make good hotkeys for other apps.
+
+The other actions:
+
+```toml
+tm = { label = "Talk", keys = "F14", keep_down = true }
+tr = { label = "Email", text = "me@example.com" }
+ml = { label = "Report", run = 'C:\Tools\report.exe', args = "--today" }
+mm = { label = "Quick note", note = '%USERPROFILE%\notes.txt' }
+mr = { label = "Rainbow", effect = "rainbow" }
+```
+
+- `keep_down` holds the keys until the button is let go. It needs a button
+  without a hold action.
+- `text` is typed wherever the cursor is. The settings file isn't encrypted, so
+  don't put passwords in it.
+- `note` opens a text file, and saves and closes it when pressed again. Only the
+  window or Notepad tab MiniBoard opened the note in is ever closed.
 
 Switching layers and number mode are actions too, so they can go on any button:
 

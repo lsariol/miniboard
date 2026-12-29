@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -25,6 +25,11 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const MISSING_GRACE: Duration = Duration::from_secs(5);
 const SETTINGS_CHECK: Duration = Duration::from_secs(1);
 const MESSAGE_TIME: Duration = Duration::from_secs(8);
+// Without a board, it's looked for this often for a while after a USB device comes or goes,
+// and otherwise only now and then, since looking means asking every USB input device.
+const EAGER_SEARCH: Duration = Duration::from_secs(10);
+const IDLE_SEARCH: Duration = Duration::from_secs(30);
+const STOP_WAIT: Duration = Duration::from_secs(1);
 // Short, so a held button is noticed on time.
 const READ_TIMEOUT_MS: i32 = 10;
 /// Digits by button in number mode, laid out like a keyboard's number pad.
@@ -34,7 +39,13 @@ const WHITE: Rgb = [255, 255, 255];
 /// Set by the tray icon to see the current layer again.
 static SHOW_LAYER: AtomicBool = AtomicBool::new(false);
 /// Set when the program is closing, so nothing is sent after the goodbye.
-pub static QUITTING: AtomicBool = AtomicBool::new(false);
+static QUITTING: AtomicBool = AtomicBool::new(false);
+/// Set once the controller has let go of every key, after QUITTING.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+/// Set while Windows is locked.
+static LOCKED: AtomicBool = AtomicBool::new(false);
+/// Cuts short the wait between searches for the board.
+static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 /// A show the settings window wants tried on the board, or None to stop trying; taken by
 /// the controller.
@@ -47,6 +58,19 @@ type ShowBytes = [u8; SHOW_SIZE];
 struct Lights {
     colors: [Rgb; BUTTON_COUNT],
     effect: u8,
+    /// 0 is dark.
+    brightness: u8,
+}
+
+/// Why the layer box is shown.
+#[derive(Clone, Copy, PartialEq)]
+enum Reason {
+    /// The person asked to see it.
+    Asked,
+    /// The layer or the settings changed.
+    Changed,
+    /// The board connected; a message on screen is more useful.
+    Connected,
 }
 
 /// Work for the thread that writes to the board.
@@ -65,6 +89,8 @@ struct State {
     /// In number mode: the button that started it, which leaves it when held.
     numbers: Option<usize>,
     pressed: [bool; BUTTON_COUNT],
+    /// Keys that stay down until their button is let go.
+    down: [Option<KeyCombo>; BUTTON_COUNT],
     /// Buttons whose tap waits for release, since holding them does something else.
     waiting: [Option<Waiting>; BUTTON_COUNT],
     /// The show a button started.
@@ -84,6 +110,38 @@ struct Waiting {
 /// Shows the current layer's box, or why the board isn't connected. Callable from any thread.
 pub fn request_layer_view() {
     SHOW_LAYER.store(true, Ordering::Relaxed);
+    wake();
+}
+
+/// Tells the controller Windows was locked or unlocked. Callable from any thread.
+pub fn set_locked(locked: bool) {
+    LOCKED.store(locked, Ordering::Relaxed);
+}
+
+/// Looks for the board right away, such as when a USB device was plugged in.
+pub fn wake() {
+    *WAKE.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    WAKE.1.notify_all();
+}
+
+/// Waits up to `timeout`; true when woken.
+fn wait_for_wake(timeout: Duration) -> bool {
+    let woken = WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut woken, _) = WAKE
+        .1
+        .wait_timeout_while(woken, timeout, |woken| !*woken)
+        .unwrap_or_else(|e| e.into_inner());
+    std::mem::take(&mut *woken)
+}
+
+/// Stops the controller, which lets go of every key it holds down, and waits until it has.
+pub fn stop() {
+    QUITTING.store(true, Ordering::Relaxed);
+    wake();
+    let deadline = Instant::now() + STOP_WAIT;
+    while !STOPPED.load(Ordering::Acquire) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Plays a show on the board until asked again with None. Callable from any thread.
@@ -98,54 +156,69 @@ struct Problem {
     needs_firmware: bool,
 }
 
-/// Runs forever on its own thread, reconnecting whenever the board goes away.
+/// Runs on its own thread until `stop`, reconnecting whenever the board goes away.
 pub fn run() {
     let mut state = State::new();
     let mut missing_since: Option<Instant> = None;
     let mut reported_missing = false;
-    // The Firmware page opens by itself once per run, not every time the board is seen.
-    let mut offered_firmware = false;
-    loop {
+    let mut eager_until = Instant::now() + EAGER_SEARCH;
+    let mut next_search = Instant::now();
+    while !QUITTING.load(Ordering::Relaxed) {
         state.reload_if_changed();
-        match connect() {
-            Ok(board) => {
-                log::info("Board: connected.");
-                missing_since = None;
-                reported_missing = false;
-                if let Err(e) = state.session(board) {
-                    log::error(&format!("{e} Waiting for the board to come back."));
-                }
-                state.release_all();
-            }
-            Err(problem) => {
-                let since = *missing_since.get_or_insert_with(Instant::now);
-                let asked = SHOW_LAYER.swap(false, Ordering::Relaxed);
-                if asked || (!reported_missing && since.elapsed() >= MISSING_GRACE) {
-                    if !reported_missing {
-                        log::error(&problem.message);
-                    }
-                    let title = if problem.needs_firmware {
-                        "MiniBoard needs new firmware"
+        if flash::in_progress() {
+            // The settings window has the board; it's missing on purpose.
+            missing_since = None;
+            eager_until = Instant::now() + EAGER_SEARCH;
+            next_search = Instant::now();
+        } else if Instant::now() >= next_search {
+            match connect() {
+                Ok(board) => {
+                    log::info("Board: connected.");
+                    tray::set_needs_firmware(false);
+                    // A message about the missing board has had its day.
+                    let reason = if reported_missing {
+                        Reason::Changed
                     } else {
-                        "MiniBoard not connected"
+                        Reason::Connected
                     };
-                    overlay::show(
-                        View::Message {
-                            title: title.into(),
-                            body: problem.message,
-                        },
-                        MESSAGE_TIME,
-                    );
-                    if problem.needs_firmware && !offered_firmware {
-                        offered_firmware = true;
-                        tray::open_settings_window(Some("firmware"));
+                    missing_since = None;
+                    reported_missing = false;
+                    if let Err(e) = state.session(board, reason) {
+                        log::error(&format!("{e} Waiting for the board to come back."));
                     }
-                    reported_missing = true;
+                    state.release_all();
+                    eager_until = Instant::now() + EAGER_SEARCH;
                 }
-                thread::sleep(RECONNECT_DELAY);
+                Err(problem) => {
+                    tray::set_needs_firmware(problem.needs_firmware);
+                    let since = *missing_since.get_or_insert_with(Instant::now);
+                    let asked = SHOW_LAYER.swap(false, Ordering::Relaxed);
+                    if asked || (!reported_missing && since.elapsed() >= MISSING_GRACE) {
+                        if !reported_missing {
+                            log::error(&problem.message);
+                        }
+                        let title = if problem.needs_firmware {
+                            "MiniBoard needs new firmware"
+                        } else {
+                            "MiniBoard not connected"
+                        };
+                        overlay::show(View::problem(title, problem.message), MESSAGE_TIME);
+                        reported_missing = true;
+                    }
+                }
             }
+            let eager = Instant::now() < eager_until;
+            next_search = Instant::now() + if eager { RECONNECT_DELAY } else { IDLE_SEARCH };
+        }
+        if QUITTING.load(Ordering::Relaxed) {
+            break;
+        }
+        if wait_for_wake(RECONNECT_DELAY) {
+            eager_until = Instant::now() + EAGER_SEARCH;
+            next_search = Instant::now();
         }
     }
+    STOPPED.store(true, Ordering::Release);
 }
 
 fn connect() -> Result<Board, Problem> {
@@ -154,8 +227,8 @@ fn connect() -> Result<Board, Problem> {
         let needs_firmware = matches!(flash::find(), Found::OtherFirmware | Found::Bootloader);
         Problem {
             message: if needs_firmware {
-                "The board doesn't run MiniBoard's firmware. Put it on with the Firmware page \
-                 in the settings window."
+                "The board doesn't run MiniBoard's firmware. To put it on, right-click the \
+                 MiniBoard icon and choose \"Update the board's firmware\"."
                     .into()
             } else {
                 message
@@ -169,8 +242,8 @@ fn connect() -> Result<Board, Problem> {
         return Err(Problem {
             message: format!(
                 "Board: its firmware speaks protocol version {version}, this program needs \
-                 {PROTOCOL_VERSION}. Flash the new firmware with the Firmware page in the \
-                 settings window."
+                 {PROTOCOL_VERSION}. To update it, right-click the MiniBoard icon and choose \
+                 \"Update the board's firmware\"."
             ),
             needs_firmware: true,
         });
@@ -181,23 +254,33 @@ fn connect() -> Result<Board, Problem> {
 impl State {
     fn new() -> State {
         let config = config::load().unwrap_or_else(|e| {
-            report_settings_error(&e);
+            report_settings_error(
+                &e,
+                "The buttons do nothing until it's fixed. Right-click the MiniBoard icon and \
+                 choose Settings.",
+            );
             Config::empty()
         });
+        overlay::set_place(config.layer_box, config.layer_box_screen);
+        State::with(config)
+    }
+
+    fn with(config: Config) -> State {
         State {
             config,
             modified: config::modified(),
             layer: 0,
             numbers: None,
             pressed: [false; BUTTON_COUNT],
+            down: Default::default(),
             waiting: [None; BUTTON_COUNT],
             effect: None,
             trying: None,
         }
     }
 
-    /// Handles the board until it is unplugged or stops answering.
-    fn session(&mut self, board: Board) -> Result<(), String> {
+    /// Handles the board until it is unplugged, stops answering, or the program closes.
+    fn session(&mut self, board: Board, reason: Reason) -> Result<(), String> {
         let (mut reader, writer) = board.split();
         let (commands, commands_in) = mpsc::channel();
         let write_failed = Arc::new(AtomicBool::new(false));
@@ -210,10 +293,11 @@ impl State {
             let _ = commands.send(Command::Try(show));
         }
         let _ = commands.send(Command::Lights(self.lights()));
-        self.show_current();
+        self.show_current(reason);
         let mut settings_checked = Instant::now();
+        let mut locked = LOCKED.load(Ordering::Relaxed);
 
-        loop {
+        while !QUITTING.load(Ordering::Relaxed) {
             if write_failed.load(Ordering::Relaxed) {
                 return Err("USB: writing to MiniBoard failed.".into());
             }
@@ -224,7 +308,11 @@ impl State {
             }
             changed |= self.check_hold();
             if SHOW_LAYER.swap(false, Ordering::Relaxed) {
-                self.show_current();
+                self.show_current(Reason::Asked);
+            }
+            if LOCKED.load(Ordering::Relaxed) != locked {
+                locked = !locked;
+                changed = true;
             }
             let request = TRY_REQUEST.lock().unwrap_or_else(|e| e.into_inner()).take();
             if let Some(request) = request {
@@ -246,7 +334,7 @@ impl State {
                     if self.show_bytes() != shows {
                         let _ = commands.send(Command::Shows(self.show_bytes()));
                     }
-                    self.show_current();
+                    self.show_current(Reason::Changed);
                     changed = true;
                 }
             }
@@ -254,6 +342,7 @@ impl State {
                 let _ = commands.send(Command::Lights(self.lights()));
             }
         }
+        Ok(())
     }
 
     fn handle(&mut self, event: KeyEvent) {
@@ -270,7 +359,12 @@ impl State {
             } else {
                 self.tap(button, self.layer);
             }
-        } else if let Some(waiting) = self.waiting[button].take()
+            return;
+        }
+        if let Some(keys) = self.down[button].take() {
+            keys.let_go();
+        }
+        if let Some(waiting) = self.waiting[button].take()
             && !waiting.held
         {
             self.tap(button, waiting.layer);
@@ -316,7 +410,7 @@ impl State {
         match self.numbers {
             Some(exit) if button == exit => {
                 self.numbers = None;
-                self.show_current();
+                self.show_current(Reason::Changed);
             }
             Some(_) => {}
             None => self.run(button, layer, true),
@@ -330,16 +424,23 @@ impl State {
         };
         let action = if held { &found.hold } else { &found.tap };
         let Some(action) = action else { return };
-        match action.kind {
+        match &action.kind {
+            ActionKind::Keys {
+                combo,
+                keep_down: true,
+            } => {
+                combo.hold_down();
+                self.down[button] = Some(combo.clone());
+            }
             // The same light show again stops it; another one replaces it.
-            ActionKind::Show(show) => {
+            &ActionKind::Show(show) => {
                 self.effect = if self.effect == Some(show) {
                     None
                 } else {
                     Some(show)
                 }
             }
-            ActionKind::Layer(target) => {
+            &ActionKind::Layer(target) => {
                 let count = self.config.layers.len();
                 self.layer = match target {
                     LayerTarget::Next => (self.layer + 1) % count,
@@ -349,19 +450,22 @@ impl State {
                 if !self.config.keep_shows_running {
                     self.effect = None;
                 }
-                self.show_current();
+                self.show_current(Reason::Changed);
             }
             ActionKind::Numbers => {
                 self.numbers = Some(button);
-                self.show_current();
+                self.show_current(Reason::Changed);
             }
-            _ => actions::run(&action.kind),
+            kind => actions::run(kind),
         }
     }
 
     fn release_all(&mut self) {
         self.pressed = [false; BUTTON_COUNT];
         self.waiting = [None; BUTTON_COUNT];
+        for keys in self.down.iter_mut().filter_map(Option::take) {
+            keys.let_go();
+        }
     }
 
     /// Reloads the settings when the file has changed; true when new settings are in use.
@@ -380,6 +484,7 @@ impl State {
         match loaded {
             Ok(config) => {
                 self.config = config;
+                overlay::set_place(self.config.layer_box, self.config.layer_box_screen);
                 if self.layer >= self.config.layers.len() {
                     self.layer = 0;
                 }
@@ -391,20 +496,24 @@ impl State {
                 true
             }
             Err(e) => {
-                report_settings_error(&e);
+                report_settings_error(&e, "The last working settings stay in use.");
                 false
             }
         }
     }
 
-    fn show_current(&self) {
+    fn show_current(&self, reason: Reason) {
+        if self.config.layer_box.is_none() && reason != Reason::Asked {
+            return;
+        }
         let view = if let Some(exit) = self.numbers {
             let mut cells: [String; BUTTON_COUNT] = DIGITS.map(|d| d.to_string());
             cells[exit] = format!("{}\nHold: back", DIGITS[exit]);
             View::Grid {
                 title: "Numbers".into(),
                 accent: self.config.numbers_color,
-                cells,
+                cells: Box::new(cells),
+                bright: std::array::from_fn(|i| i == exit),
             }
         } else {
             let layer = &self.config.layers[self.layer];
@@ -423,10 +532,17 @@ impl State {
             View::Grid {
                 title,
                 accent: layer.color,
-                cells,
+                cells: Box::new(cells),
+                bright: std::array::from_fn(|i| {
+                    layer.buttons[i].as_ref().is_some_and(|b| b.navigates())
+                }),
             }
         };
-        overlay::show(view, self.config.overlay);
+        if reason == Reason::Connected {
+            overlay::show_unless_message(view, self.config.overlay);
+        } else {
+            overlay::show(view, self.config.overlay);
+        }
     }
 
     /// The layer's lighting, white on pressed buttons; a light show a button started, or
@@ -477,7 +593,12 @@ impl State {
         } else {
             ShowId::code(show)
         };
-        Lights { colors, effect }
+        let dark = self.config.lights_off_when_locked && LOCKED.load(Ordering::Relaxed);
+        Lights {
+            colors,
+            effect,
+            brightness: if dark { 0 } else { self.config.brightness },
+        }
     }
 
     fn show_bytes(&self) -> Vec<ShowBytes> {
@@ -518,8 +639,8 @@ fn write_board(mut writer: Writer, commands: Receiver<Command>, failed: &AtomicB
                     result = match current {
                         None => send_all(&mut writer, next),
                         Some(old) => writer.set_leds(&next.colors, false).and_then(|()| {
-                            if next.effect != old.effect {
-                                writer.set_effect(next.effect)
+                            if (next.effect, next.brightness) != (old.effect, old.brightness) {
+                                writer.set_effect(next.effect, next.brightness)
                             } else {
                                 Ok(())
                             }
@@ -534,7 +655,7 @@ fn write_board(mut writer: Writer, commands: Receiver<Command>, failed: &AtomicB
                         result = send_all(&mut writer, current);
                         last_full = Instant::now();
                     } else {
-                        result = writer.set_effect(current.effect);
+                        result = writer.set_effect(current.effect, current.brightness);
                     }
                 }
                 last_beat = Instant::now();
@@ -567,21 +688,95 @@ fn sync_shows(writer: &mut Writer, shows: &[ShowBytes]) -> Result<(), String> {
 
 fn send_all(writer: &mut Writer, lights: Lights) -> Result<(), String> {
     writer.set_leds(&lights.colors, true)?;
-    writer.set_effect(lights.effect)
+    writer.set_effect(lights.effect, lights.brightness)
 }
 
-fn report_settings_error(error: &str) {
+fn report_settings_error(error: &str, meanwhile: &str) {
     log::error(error);
-    let body = format!("{error}\n\nThe last working settings stay in use.");
-    overlay::show(
-        View::Message {
-            title: "Settings error".into(),
-            body,
-        },
-        MESSAGE_TIME,
-    );
+    let body = format!("{error}\n\n{meanwhile}");
+    overlay::show(View::problem("Settings error", body), MESSAGE_TIME);
 }
 
 fn dim(color: Rgb) -> Rgb {
     color.map(|c| c / 6)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Settings;
+
+    // Only layers and shows, since keys would really be pressed.
+    const SETTINGS: &str = r#"
+        hold_ms = 150
+        lighting = "off"
+        [[layers]]
+        name = "A"
+        color = [60, 0, 0]
+        tl = { label = "Next", layer = "next", hold = { label = "123", numbers = true } }
+        tm = { label = "Fire", effect = "fire" }
+        tr = { label = "B", layer = "B" }
+        [[layers]]
+        name = "B"
+        color = [0, 60, 0]
+        lighting = "layer colours"
+    "#;
+
+    fn state() -> State {
+        State::with(Settings::from_text(SETTINGS).unwrap().to_config().unwrap())
+    }
+
+    fn event(state: &mut State, button: usize, pressed: bool) {
+        state.handle(KeyEvent { button, pressed });
+    }
+
+    fn hold(state: &mut State, button: usize) {
+        event(state, button, true);
+        thread::sleep(state.config.hold + Duration::from_millis(20));
+        assert!(state.check_hold());
+        event(state, button, false);
+    }
+
+    #[test]
+    fn a_button_with_a_hold_action_taps_when_let_go() {
+        let mut state = state();
+        event(&mut state, 0, true);
+        assert_eq!(state.layer, 0);
+        event(&mut state, 0, false);
+        assert_eq!(state.layer, 1);
+        // Without one, it taps at once.
+        state.layer = 0;
+        event(&mut state, 2, true);
+        assert_eq!(state.layer, 1);
+    }
+
+    #[test]
+    fn holding_starts_number_mode_and_holding_again_leaves_it() {
+        let mut state = state();
+        hold(&mut state, 0);
+        assert_eq!((state.numbers, state.layer), (Some(0), 0));
+        hold(&mut state, 0);
+        assert_eq!((state.numbers, state.layer), (None, 0));
+    }
+
+    #[test]
+    fn a_show_starts_and_stops_with_the_same_button() {
+        let mut state = state();
+        event(&mut state, 1, true);
+        assert_ne!(state.lights().effect, 0);
+        event(&mut state, 1, false);
+        event(&mut state, 1, true);
+        assert_eq!(state.lights().effect, 0);
+    }
+
+    #[test]
+    fn layer_colours_are_bright_on_buttons_that_switch() {
+        let mut state = state();
+        assert_eq!(state.lights().colors, [[0; 3]; BUTTON_COUNT]);
+        state.layer = 1;
+        let lights = state.lights();
+        assert_eq!(lights.colors[0], [0, 60, 0]);
+        assert_eq!(lights.colors[4], [0, 0, 0]);
+        assert_eq!(lights.brightness, 255);
+    }
 }

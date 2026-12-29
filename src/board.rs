@@ -13,6 +13,7 @@
 //! version understands them there.
 
 use std::ffi::CStr;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice};
@@ -33,7 +34,7 @@ pub const RAW_USAGE_PAGE: u16 = 0xFF60;
 const RAW_USAGE: u16 = 0x61;
 const MESSAGE_SIZE: usize = 8;
 /// The firmware version this program talks to; raised whenever the messages change.
-pub const PROTOCOL_VERSION: u8 = 8;
+pub const PROTOCOL_VERSION: u8 = 9;
 pub const BUTTON_COUNT: usize = 9;
 /// How many light shows made in the program the board stores.
 pub const SHOW_SLOTS: usize = 24;
@@ -51,6 +52,8 @@ const RETRY_WAITS: [Duration; 3] = [
     Duration::from_millis(200),
     Duration::from_millis(500),
 ];
+
+const RETRY_LOG_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 const MSG_HELLO: u8 = 0x01;
 const MSG_STATE: u8 = 0x03;
@@ -210,10 +213,11 @@ impl Writer {
         Ok(())
     }
 
-    /// Starts a light show on the board, or stops it with 0. One message, so it doubles
-    /// as the heartbeat that keeps the board online.
-    pub fn set_effect(&mut self, code: u8) -> Result<(), String> {
-        self.send(&[MSG_EFFECT, code, 0, 0, 0, 0, 0, 0])
+    /// Starts a light show on the board, or stops it with 0, and sets the brightness of
+    /// everything it shows. One message, so it doubles as the heartbeat that keeps the
+    /// board online.
+    pub fn set_effect(&mut self, code: u8, brightness: u8) -> Result<(), String> {
+        self.send(&[MSG_EFFECT, code, brightness, 0, 0, 0, 0, 0])
     }
 
     /// Stores a light show in a slot, or in the board's memory for trying out when
@@ -285,14 +289,11 @@ impl Writer {
             return Ok(());
         };
         let mut last = first.to_string();
-        for (attempt, wait) in RETRY_WAITS.iter().enumerate() {
-            std::thread::sleep(*wait);
+        for wait in RETRY_WAITS {
+            std::thread::sleep(wait);
             match self.output.send(&buf) {
                 Ok(()) => {
-                    log::warn(&format!(
-                        "USB: writing to MiniBoard failed ({first}); retry {} worked.",
-                        attempt + 1
-                    ));
+                    count_retry();
                     return Ok(());
                 }
                 Err(e) => last = e.to_string(),
@@ -310,6 +311,32 @@ impl Writer {
             .write(&report(message))
             .map(|_| ())
             .map_err(|e| format!("USB: writing to MiniBoard failed ({e})."))
+    }
+}
+
+/// Messages that only arrived on a later try, and when the first of them did.
+static RETRIES: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+
+/// A few a day are normal, so they are logged as one number a day.
+fn count_retry() {
+    let mut retries = RETRIES.lock().unwrap_or_else(|e| e.into_inner());
+    let (count, since) = retries.get_or_insert((0, Instant::now()));
+    *count += 1;
+    let due = since.elapsed() >= RETRY_LOG_EVERY;
+    drop(retries);
+    if due {
+        log_retries();
+    }
+}
+
+/// Logs how many messages needed another try since this was last logged, if any did.
+pub fn log_retries() {
+    let retries = RETRIES.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some((count, since)) = retries {
+        let hours = since.elapsed().as_secs() / 3600;
+        log::info(&format!(
+            "USB: {count} messages to the board needed another try in the last {hours} hours. All arrived."
+        ));
     }
 }
 

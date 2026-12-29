@@ -7,6 +7,7 @@ pub mod controller;
 pub mod editor;
 pub mod effects;
 pub mod flash;
+pub mod instance;
 pub mod keys;
 pub mod lightshow;
 pub mod log;

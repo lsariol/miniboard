@@ -5,7 +5,7 @@ use std::hash::Hash;
 use eframe::egui::{self, RichText};
 
 use super::{ERROR, HINT, SHOW_LIST_HEIGHT, color, dot, show_title};
-use crate::config::{LightingSettings, Settings};
+use crate::config::{BRIGHTNESS_RANGE, LightingSettings, Settings};
 use crate::effects;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -57,6 +57,11 @@ pub fn show(ui: &mut egui::Ui, settings: &mut Settings) {
         .color(HINT),
     );
     ui.add_space(16.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Brightness").strong());
+        ui.add(egui::Slider::new(&mut settings.brightness, BRIGHTNESS_RANGE).suffix(" %"));
+    });
+    ui.add_space(12.0);
     let names = effects::all_names(&settings.shows);
     let shows = settings.shows.clone();
     egui::Grid::new("lighting")
@@ -84,6 +89,10 @@ pub fn show(ui: &mut egui::Ui, settings: &mut Settings) {
         RichText::new("When off, switching layers stops it.")
             .small()
             .color(HINT),
+    );
+    ui.checkbox(
+        &mut settings.lights_off_when_locked,
+        "Turn the lights off while the PC is locked",
     );
 }
 

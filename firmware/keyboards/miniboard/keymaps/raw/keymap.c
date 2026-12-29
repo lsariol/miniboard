@@ -6,7 +6,7 @@
 #include "eeprom.h"
 #include "lightshow.h"
 
-#define PROTOCOL_VERSION 8
+#define PROTOCOL_VERSION 9
 #define BUTTON_COUNT 9
 #define MESSAGE_SIZE 8
 // Without a message from the program for this long, the board shows it is offline and
@@ -32,7 +32,8 @@ enum message_type {
     MSG_HELLO      = 0x01, // program -> board, reply [1] version [2] buttons [3] LEDs [4] show slots [5] show size
     MSG_STATE      = 0x03, // board -> program, [1..2] held buttons, one bit each [3..7] press count per button, 4 bits each
     MSG_SET_LEDS   = 0x12, // program -> board, [1] first LED [2..4] its r,g,b [5..7] the next LED's r,g,b
-    MSG_EFFECT     = 0x13, // program -> board, [1] light show to run, 0 for none; repeating the running one is harmless
+    MSG_EFFECT     = 0x13, // program -> board, [1] light show to run, 0 for none [2] brightness, 0 for dark;
+                           //   repeating the running one is harmless
     MSG_GOODBYE    = 0x14, // program -> board, the program is closing
     MSG_SHOW_WRITE = 0x15, // program -> board, [1] slot or TRY_SLOT [2] offset [3..7] show bytes;
                            //   reply [1] slot [2] offset [3] 1 when written
@@ -65,12 +66,27 @@ static uint32_t last_state_sent;
 // The program's colours, kept so they come back when a light show stops.
 static rgb_t    host_colors[BUTTON_COUNT];
 static uint8_t  effect;
+static uint8_t  brightness = 255;
+// The PC is asleep, so the LEDs are off.
+static bool     asleep;
 static uint32_t effect_started;
 static uint32_t last_frame;
 
 // A reply to a show message, waiting for the USB endpoint.
 static uint8_t reply[MESSAGE_SIZE];
 static bool    reply_pending;
+
+// Sets one LED, scaled by the program's brightness.
+static void set_led(uint8_t r, uint8_t g, uint8_t b, uint8_t i) {
+    setrgb((uint16_t)r * brightness / 255, (uint16_t)g * brightness / 255, (uint16_t)b * brightness / 255, i);
+}
+
+static void show_host_colors(void) {
+    for (uint8_t i = 0; i < BUTTON_COUNT; i++) {
+        set_led(host_colors[i].r, host_colors[i].g, host_colors[i].b, i);
+    }
+    rgblight_set();
+}
 
 /* ---------- Light shows ---------- */
 
@@ -183,7 +199,7 @@ static void comet(uint32_t t, uint16_t lights[][3]) {
         uint16_t behind = (head - slot * 256 + 2048) % 2048;
         if (behind < 1024) {
             // The head is nearly white; the tail takes on the colour.
-            uint8_t sat = 89 + behind * 153 / 1024;
+            uint8_t sat = 89 + (uint32_t)behind * 153 / 1024;
             add_light(lights[ring[slot]], (hsv_t){hue, sat, 0}, gamma8(255 - behind / 4));
         }
     }
@@ -431,7 +447,7 @@ static void draw_effect(void) {
     }
     for (uint8_t i = 0; i < BUTTON_COUNT; i++) {
         if (flash_presses && (held_buttons & (1 << i))) {
-            setrgb(255, 255, 255, i);
+            set_led(255, 255, 255, i);
             continue;
         }
         uint8_t c[3];
@@ -439,7 +455,7 @@ static void draw_effect(void) {
             uint16_t v = lights[i][k] * 9 / 10;
             c[k]       = v > MAX_LEVEL ? MAX_LEVEL : v;
         }
-        setrgb(c[0], c[1], c[2], i);
+        set_led(c[0], c[1], c[2], i);
     }
     rgblight_set();
 }
@@ -465,10 +481,7 @@ static void start_effect(uint8_t which) {
         heat[i] = 0;
     }
     if (effect == EFFECT_NONE) {
-        for (uint8_t i = 0; i < BUTTON_COUNT; i++) {
-            setrgb(host_colors[i].r, host_colors[i].g, host_colors[i].b, i);
-        }
-        rgblight_set();
+        show_host_colors();
     }
 }
 
@@ -493,9 +506,23 @@ void keyboard_post_init_user(void) {
     show_offline();
 }
 
-// After the PC sleeps, the silence was the sleep, not a jammed channel.
+// Called over and over while the PC sleeps; the LEDs would otherwise stay as they were.
+void suspend_power_down_user(void) {
+    if (!asleep) {
+        asleep = true;
+        rgblight_setrgb_range(0, 0, 0, 0, RGBLIGHT_LED_COUNT);
+    }
+}
+
 void suspend_wakeup_init_user(void) {
+    asleep = false;
+    // The silence was the sleep, not a jammed channel.
     last_host_message = timer_read32();
+    if (!host_online) {
+        show_offline();
+    } else if (effect == EFFECT_NONE) {
+        show_host_colors();
+    }
 }
 
 // Hands one message to USB when the endpoint is free, instead of waiting for it;
@@ -575,6 +602,8 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
     switch (data[0]) {
         case MSG_HELLO:
             hello_pending = true;
+            // The program counts presses from this state on, so it gets one at once.
+            state_pending = true;
             break;
         case MSG_SET_LEDS:
             for (uint8_t i = 0; i < 2; i++) {
@@ -583,7 +612,7 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
                     host_colors[led] = (rgb_t){data[2 + i * 3], data[3 + i * 3], data[4 + i * 3]};
                     // A running light show owns the LEDs until it stops.
                     if (effect == EFFECT_NONE) {
-                        setrgb(host_colors[led].r, host_colors[led].g, host_colors[led].b, led);
+                        set_led(host_colors[led].r, host_colors[led].g, host_colors[led].b, led);
                     }
                 }
             }
@@ -592,6 +621,12 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             }
             break;
         case MSG_EFFECT:
+            if (brightness != data[2]) {
+                brightness = data[2];
+                if (effect == EFFECT_NONE) {
+                    show_host_colors();
+                }
+            }
             start_effect(data[1]);
             break;
         case MSG_GOODBYE:
