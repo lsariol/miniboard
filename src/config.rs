@@ -129,10 +129,8 @@ struct FileSettings {
 struct FileLayer {
     name: String,
     color: Rgb,
-    /// Older files' way to keep a layer dark.
-    lights: Option<bool>,
     lighting: Option<FileLighting>,
-    /// Missing in older files, where the top-left button always switched layers.
+    /// Left out, it gets the usual layer switching.
     tl: Option<FileButton>,
     tm: Option<FileButton>,
     tr: Option<FileButton>,
@@ -427,16 +425,7 @@ impl Settings {
             .collect::<Result<Vec<_>, _>>()?;
         let mut layers = Vec::new();
         for layer in file.layers {
-            let lighting = match (layer.lights, layer.lighting) {
-                (Some(_), Some(_)) => {
-                    return Err(format!(
-                        "Settings: layer \"{}\" has both lights and lighting; keep only lighting.",
-                        layer.name
-                    ));
-                }
-                (Some(false), None) => LightingSettings::Off,
-                (_, lighting) => LightingSettings::from_file(lighting, LightingSettings::Default),
-            };
+            let lighting = LightingSettings::from_file(layer.lighting, LightingSettings::Default);
             let mut buttons: [ButtonSettings; BUTTON_COUNT] = Default::default();
             if layer.tl.is_none() {
                 buttons[LAYER_BUTTON] = ButtonSettings::layer_switch();
@@ -847,7 +836,7 @@ impl Button {
 }
 
 impl Config {
-    /// Used when the settings file can't be read, so the board still switches layers.
+    /// Used when the settings file can't be read: one red layer whose buttons do nothing.
     pub fn empty() -> Config {
         Config {
             hold: Duration::from_millis(default_hold_ms()),
@@ -1065,10 +1054,10 @@ mod tests {
     }
 
     #[test]
-    fn reads_older_files_lights_setting() {
-        let text = "[[layers]]\nname = \"A\"\ncolor = [1, 2, 3]\nlights = false\n";
+    fn left_out_lighting_gets_the_defaults() {
+        let text = "[[layers]]\nname = \"A\"\ncolor = [1, 2, 3]\n";
         let settings = Settings::from_text(text).unwrap();
-        assert_eq!(settings.layers[0].lighting, LightingSettings::Off);
+        assert_eq!(settings.layers[0].lighting, LightingSettings::Default);
         assert_eq!(settings.lighting, LightingSettings::LayerColors);
         assert!(settings.keep_shows_running);
     }

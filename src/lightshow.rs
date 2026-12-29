@@ -273,17 +273,11 @@ pub struct FileShow {
 #[serde(deny_unknown_fields)]
 pub struct FileBlock {
     effect: String,
-    #[serde(default)]
     a: Option<Rgb>,
-    #[serde(default)]
     b: Option<Rgb>,
-    #[serde(default)]
     speed: Option<u8>,
-    #[serde(default)]
     size: Option<u8>,
-    #[serde(default)]
     direction: Option<String>,
-    #[serde(default)]
     brightness: Option<u8>,
 }
 
