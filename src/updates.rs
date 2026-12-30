@@ -3,7 +3,6 @@
 //! or the settings window.
 
 use std::path::PathBuf;
-use std::ptr::null_mut;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
@@ -12,22 +11,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use velopack::sources::{FileSource, GithubSource, UpdateSource};
 use velopack::{UpdateCheck, UpdateManager, VelopackApp, VelopackAsset};
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegOpenKeyExW,
-    RegSetValueExW,
-};
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
-use crate::actions::wide;
 use crate::overlay::View;
-use crate::{config, editor, log, overlay};
+use crate::{config, editor, installed, log, overlay};
 
 const REPOSITORY: &str = "https://github.com/lsariol/miniboard";
 pub const RELEASES: &str = "https://github.com/lsariol/miniboard/releases";
-/// The installer's entry in Installed apps; the ID is the AppId in installer/miniboard.iss.
-const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{4246E6D1-528C-4C5B-93C6-AD17204DFF54}_is1";
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 // Out of the way of everything else that starts at sign-in.
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -80,7 +71,7 @@ pub fn hooks() {
     VelopackApp::build()
         // A downloaded update waits until it's asked for, rather than installing at startup.
         .set_auto_apply_on_startup(false)
-        .on_after_update_fast_callback(|version| record_version(&version.to_string()))
+        .on_after_update_fast_callback(|version| installed::record_version(&version.to_string()))
         .on_restarted(|version| {
             let _ = UPDATED_TO.set(version.to_string());
         })
@@ -289,10 +280,7 @@ fn install_update(manager: &UpdateManager, saved: &mut Saved) {
         }
     };
     log::info(&format!("Updates: installing version {}.", update.Version));
-    // Velopack explains why it needs administrator permission before Windows asks for it.
-    let silent = install_folder_writable();
-    if let Err(e) =
-        manager.wait_exit_then_apply_updates(&update, silent, true, Vec::<String>::new())
+    if let Err(e) = manager.wait_exit_then_apply_updates(&update, true, true, Vec::<String>::new())
     {
         let e = format!(
             "Updates: couldn't start the installer ({e}). Try again from the tray menu, or download version {} from {RELEASES}.",
@@ -367,7 +355,7 @@ fn newer(a: &str, b: &str) -> bool {
 }
 
 fn saved_path() -> PathBuf {
-    config::data_dir().join("updates.toml")
+    config::local_dir().join("updates.toml")
 }
 
 fn load() -> Saved {
@@ -385,45 +373,6 @@ fn save(saved: &Saved) {
         log::info(&format!(
             "Updates: couldn't save when it last checked ({e}); it checks again at the next start."
         ));
-    }
-}
-
-/// Whether this user can write to the folder MiniBoard is installed in; not in an install
-/// for all users, in Program Files, which v0.2.0's installer offered.
-fn install_folder_writable() -> bool {
-    let Some(root) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.parent()?.to_path_buf()))
-    else {
-        return false;
-    };
-    let probe = root.join(".miniboard-write-test");
-    let writable = std::fs::File::create(&probe).is_ok();
-    let _ = std::fs::remove_file(probe);
-    writable
-}
-
-/// Sets the version Windows' Installed apps shows, which the installer wrote and an
-/// update leaves behind. Does nothing for a copy the installer didn't install.
-fn record_version(version: &str) {
-    let (key, name, value) = (wide(UNINSTALL_KEY), wide("DisplayVersion"), wide(version));
-    // Installed for this user, or for all users; an update for all users runs as administrator.
-    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-        let mut handle: HKEY = null_mut();
-        unsafe {
-            if RegOpenKeyExW(root, key.as_ptr(), 0, KEY_SET_VALUE, &mut handle) != ERROR_SUCCESS {
-                continue;
-            }
-            RegSetValueExW(
-                handle,
-                name.as_ptr(),
-                0,
-                REG_SZ,
-                value.as_ptr().cast(),
-                (value.len() * 2) as u32,
-            );
-            RegCloseKey(handle);
-        }
     }
 }
 

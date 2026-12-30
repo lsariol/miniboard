@@ -14,11 +14,14 @@ The first full release. The board needs its firmware updated once: open Settings
 - The layer box can appear in any corner, on the main screen, the screen the mouse is on or a chosen one, or be turned off.
 - A General page in the settings window holds the timing and layer box settings, and opens the settings file and the log.
 - All settings can be exported to one file, and imported from it.
+- Uninstalling can also delete MiniBoard's settings and log.
+- The licenses of the software MiniBoard includes are installed with it.
 - Many more keys work in combinations: punctuation, Caps Lock, Scroll Lock, Menu, Stop and the number pad's operators.
 
 ### Changed
 
-- The installer installs for the current user only. Installing for all users is gone; a copy of v0.2.0 installed that way still updates itself.
+- A new installer: one window, with the folder, Start menu, desktop shortcut and start at sign-in under Options. It installs for the current user only.
+- The log is in `%LocalAppData%\MiniBoard`. The settings stay in `%AppData%\MiniBoard`.
 - New installs start with three general layers: media keys, editing shortcuts and light shows.
 - Starting MiniBoard while it's already running opens the settings window.
 - The Firmware page no longer opens by itself. A message says when the board needs new firmware, and the tray menu then offers it.
@@ -30,6 +33,7 @@ The first full release. The board needs its firmware updated once: open Settings
 
 ### Fixed
 
+- MiniBoard starts on PCs that don't have Microsoft's Visual C++ runtime.
 - A text note's button only ever closes the window or Notepad tab MiniBoard opened the note in, never another window with a similar title.
 - Pressing keys while recording a combination works for Ctrl+C, Ctrl+V, Ctrl+X, the Windows key and others the window kept to itself.
 - Renaming a light show no longer breaks, or takes over, the buttons that use it and other shows.

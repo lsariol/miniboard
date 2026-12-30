@@ -1,7 +1,8 @@
 [package]
 name = "miniboard"
-version = "0.2.0"
+version = "1.0.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 eframe = { version = "0.38.0", default-features = false, features = ["default_fonts", "wgpu_no_default_features", "clipboard"] }

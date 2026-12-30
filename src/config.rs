@@ -1094,10 +1094,19 @@ impl Config {
     }
 }
 
-/// `%AppData%\MiniBoard`, where the settings and the log live.
-pub fn data_dir() -> PathBuf {
-    let app_data = std::env::var_os("APPDATA").unwrap_or_else(|| ".".into());
-    Path::new(&app_data).join("MiniBoard")
+/// `%AppData%\MiniBoard`, where the settings live.
+fn data_dir() -> PathBuf {
+    folder("APPDATA")
+}
+
+/// `%LocalAppData%\MiniBoard`, for what belongs to this PC: the log and the last update check.
+pub fn local_dir() -> PathBuf {
+    folder("LOCALAPPDATA")
+}
+
+fn folder(variable: &str) -> PathBuf {
+    let base = std::env::var_os(variable).unwrap_or_else(|| ".".into());
+    Path::new(&base).join("MiniBoard")
 }
 
 pub fn path() -> PathBuf {
