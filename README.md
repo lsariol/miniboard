@@ -255,18 +255,12 @@ settings, so it refuses to run on a PC that has MiniBoard; the release workflow
 runs it on GitHub's machine.
 
 To publish a version, set it in `Cargo.toml`, add its section to
-`CHANGELOG.md`, commit, then tag and push the tag:
-
-```powershell
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-The release workflow checks that the tag matches `Cargo.toml`, runs the checks,
-builds on GitHub's Windows machines, tries the installer and publishes the
-GitHub Release, with the CHANGELOG section as its notes. Installed copies find it within a day, or
-straight away with **Check for updates**. A tag such as `v1.1.0-rc.1` makes a
-pre-release, which installed copies ignore.
+`CHANGELOG.md`, commit, and publish a GitHub Release for its tag, such as
+`v1.0.0`. The release workflow then runs the checks, checks that the tag matches
+`Cargo.toml`, builds on GitHub's Windows machines and tries the installer. Only
+if all of that passes does it add the files to the Release. Installed copies
+find the new version within a day, or straight away with **Check for updates**;
+a Release without files is ignored.
 
 To try an update before publishing it, point an installed copy at a folder of
 packages with `MINIBOARD_UPDATES_FROM`; it then looks for updates there instead
