@@ -41,7 +41,7 @@ Commands:
   help         Show this help
 
 Settings:  %AppData%\\MiniBoard\\config.toml (saved changes apply right away)
-Log:       %AppData%\\MiniBoard\\miniboard.log"
+Log:       %LocalAppData%\\MiniBoard\\miniboard.log"
 );
 
 fn main() -> ExitCode {

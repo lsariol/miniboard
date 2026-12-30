@@ -1,4 +1,4 @@
-//! A small log file next to the settings, since the program has no console.
+//! A small log file, since the program has no console.
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -22,10 +22,11 @@ pub fn error(message: &str) {
 }
 
 pub fn path() -> PathBuf {
-    config::data_dir().join("miniboard.log")
+    config::local_dir().join("miniboard.log")
 }
 
 fn write(level: &str, message: &str) {
+    let _ = std::fs::create_dir_all(config::local_dir());
     let path = path();
     // Keep one old file instead of growing forever.
     if std::fs::metadata(&path)
