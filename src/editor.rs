@@ -17,6 +17,8 @@ use eframe::egui::{
     self, Color32, CornerRadius, IconData, Modal, RichText, Stroke, Vec2, ViewportBuilder,
     ViewportCommand,
 };
+use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
+use eframe::wgpu::{DeviceDescriptor, MemoryHints};
 use windows_sys::Win32::Foundation::{CloseHandle, HWND};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject,
@@ -202,6 +204,7 @@ pub fn run(page: Page) -> Result<(), String> {
             .with_min_inner_size([760.0, 560.0])
             .with_icon(Arc::new(icon)),
         centered: true,
+        wgpu_options: small_memory(),
         ..Default::default()
     };
     eframe::run_native(
@@ -1041,6 +1044,19 @@ pub(crate) fn capitalise(text: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// Reserves graphics memory in small pieces; the usual large ones double what the window uses.
+fn small_memory() -> WgpuConfiguration {
+    let mut options = WgpuConfiguration::default();
+    if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
+        let usual = Arc::clone(&setup.device_descriptor);
+        setup.device_descriptor = Arc::new(move |adapter| DeviceDescriptor {
+            memory_hints: MemoryHints::MemoryUsage,
+            ..usual(adapter)
+        });
+    }
+    options
 }
 
 /// Lets a page scroll when it's taller than the window.
