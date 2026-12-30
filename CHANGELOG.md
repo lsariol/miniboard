@@ -43,6 +43,7 @@ The first full release. The board needs its firmware updated once: open Settings
 - An error stays on screen when the board connects, and news such as an available update no longer looks like one.
 - The layer box highlights every button that leads to another layer, as the board does.
 - When MiniBoard can't start, it says why.
+- Settings in the tray menu opens when MiniBoard was started from a terminal or a script.
 - The library that reads update information is a version without known vulnerabilities.
 
 ## v0.2.0 (2026-12-07)
