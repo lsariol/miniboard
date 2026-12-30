@@ -10,8 +10,8 @@ use miniboard::instance::NamedMutex;
 use miniboard::{board, config, controller, editor, log, overlay, tray, updates};
 
 use windows_sys::Win32::System::Console::{
-    ATTACH_PARENT_PROCESS, AttachConsole, FreeConsole, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
-    SetStdHandle,
+    ATTACH_PARENT_PROCESS, AttachConsole, FreeConsole, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE, SetStdHandle,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
@@ -134,7 +134,9 @@ fn settings(page: editor::Page) -> Result<(), String> {
 fn detach_console() {
     unsafe {
         FreeConsole();
-        // The old handles could be reused by something else; with none, printing does nothing.
+        // The old handles are dead or get reused by something else, which would stop the tray
+        // from starting the settings window; with none, printing does nothing.
+        SetStdHandle(STD_INPUT_HANDLE, std::ptr::null_mut());
         SetStdHandle(STD_OUTPUT_HANDLE, std::ptr::null_mut());
         SetStdHandle(STD_ERROR_HANDLE, std::ptr::null_mut());
     }
