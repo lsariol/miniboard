@@ -65,11 +65,14 @@ put back. A flash that fails can always be tried again.
 ## Getting started
 
 Download `MiniBoard-win-Setup.exe` from the newest
-[release](https://github.com/lsariol/miniboard/releases/latest) and run it. It
-installs for your user account, in `%LOCALAPPDATA%\Programs\MiniBoard` unless
-you pick another folder, and needs no administrator rights. It offers to add
-MiniBoard to the Start menu and start it when Windows starts. When it finishes,
-MiniBoard starts and its icon appears in the notification area.
+[release](https://github.com/lsariol/miniboard/releases/latest), run it and
+choose **Install**, then **Launch**. MiniBoard's icon appears in the
+notification area.
+
+It installs for your user account, in `%LOCALAPPDATA%\Programs\MiniBoard`, and
+needs no administrator rights or other software. It adds MiniBoard to the Start
+menu and starts it when you sign in; **Options** changes both, the folder, and
+whether there's a desktop shortcut.
 
 The release also has `MiniBoard-win-Portable.zip`, which runs from any folder
 without installing and updates the same way.
@@ -113,15 +116,16 @@ Nothing is downloaded or installed until you choose **Install update** in the
 tray menu, or **Install and restart** in the banner. MiniBoard and its settings
 window close, the update downloads and installs, and MiniBoard starts again on
 the new version. When it last checked is kept in
-`%AppData%\MiniBoard\updates.toml`. `miniboard help` shows the version too.
+`%LocalAppData%\MiniBoard\updates.toml`. `miniboard help` shows the version too.
 
 ### Start with Windows and uninstalling
 
 **Start with Windows** in the tray icon's menu turns starting at sign-in on or
-off, whatever was chosen when installing. Running the installer again keeps
-the folder and changes the other two choices. MiniBoard is uninstalled from
-Windows' Settings, Apps, Installed apps. Your settings in `%AppData%\MiniBoard`
-are kept.
+off, whatever was chosen when installing. Running the installer again repairs
+or updates MiniBoard in the same folder.
+
+To uninstall MiniBoard, open Windows' **Settings**, **Apps**, **Installed
+apps**. Your settings are kept unless you tick **Delete all files and data**.
 
 ### Commands
 
@@ -137,7 +141,7 @@ are kept.
 ## Configuration
 
 Settings are kept in `%AppData%\MiniBoard\config.toml`, and the log in
-`%AppData%\MiniBoard\miniboard.log`. The settings window edits the file; it
+`%LocalAppData%\MiniBoard\miniboard.log`. The settings window edits the file; it
 can also be edited by hand, and saving it applies the changes right away. The
 top of the file explains every setting. Saving from the settings window
 rewrites the file, so comments added by hand are not kept.
@@ -235,26 +239,33 @@ the program, so previews on screen match the board frame for frame.
 ### Releases
 
 `.\package.ps1` builds the installer, the portable zip and the update files into
-`.dev\releases`. It needs two tools:
+`.dev\releases`. It needs vpk, [Velopack](https://velopack.io/)'s packaging
+tool: install the .NET 8 SDK, then run
+`dotnet tool install -g vpk --version 1.3.39-g8d2844f`.
 
-- vpk, Velopack's packaging tool, which makes the update files and the portable
-  package: install the .NET 8 SDK, then run
-  `dotnet tool install -g vpk --version 1.3.39-g8d2844f`.
-- [Inno Setup 6](https://jrsoftware.org/isdl.php), which makes the setup wizard
-  from `installer\miniboard.iss`.
+It downloads two more tools into `.dev\tools`, at fixed versions and checked
+against their hashes: [Inlay](https://github.com/lsariol/inlay), which makes the
+installer from `inlay.toml`, and
+[cargo-about](https://github.com/EmbarkStudios/cargo-about), which collects the
+licenses of the packages MiniBoard is built with.
+
+`installer\try-installer.ps1` installs, starts and uninstalls a packaged
+MiniBoard, and checks that nothing stays behind. It deletes MiniBoard's
+settings, so it refuses to run on a PC that has MiniBoard; the release workflow
+runs it on GitHub's machine.
 
 To publish a version, set it in `Cargo.toml`, add its section to
 `CHANGELOG.md`, commit, then tag and push the tag:
 
 ```powershell
-git tag v0.2.0
-git push origin v0.2.0
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
 The release workflow checks that the tag matches `Cargo.toml`, runs the checks,
-builds on GitHub's Windows machines and publishes the GitHub Release, with the
-CHANGELOG section as its notes. Installed copies find it within a day, or
-straight away with **Check for updates**. A tag such as `v0.3.0-rc.1` makes a
+builds on GitHub's Windows machines, tries the installer and publishes the
+GitHub Release, with the CHANGELOG section as its notes. Installed copies find it within a day, or
+straight away with **Check for updates**. A tag such as `v1.1.0-rc.1` makes a
 pre-release, which installed copies ignore.
 
 To try an update before publishing it, point an installed copy at a folder of
@@ -263,17 +274,17 @@ of on GitHub. In PowerShell, from the repository's folder:
 
 ```powershell
 # Package and install the older version (quit a running copy first).
-.\package.ps1 -Version 0.2.0 -Out C:\Temp\updates
+.\package.ps1 -Version 1.0.0 -Out C:\Temp\updates
 C:\Temp\updates\MiniBoard-win-Setup.exe
 # Package the newer one into the same folder.
-.\package.ps1 -Version 0.2.1 -Out C:\Temp\updates
+.\package.ps1 -Version 1.0.1 -Out C:\Temp\updates
 # Start the installed copy with the setting; quit it from the tray first.
 $env:MINIBOARD_UPDATES_FROM = "C:\Temp\updates"
 & "$env:LOCALAPPDATA\Programs\MiniBoard\MiniBoard.exe"
 ```
 
 Choose **Check for updates** in its tray menu, and the menu then offers
-**Install update 0.2.1**.
+**Install update 1.0.1**.
 
 ## License
 
@@ -281,4 +292,6 @@ MiniBoard is released under the MIT license; see [LICENSE](LICENSE). The
 firmware is built with [QMK](https://github.com/qmk/qmk_firmware), which is
 licensed under the GNU GPL version 2 or later, so the built firmware
 (`firmware/build/miniboard_raw.hex`) and `firmware/qmk-raw-hid.patch`, a change
-to QMK, are covered by that license.
+to QMK, are covered by that license; see [firmware/LICENSE](firmware/LICENSE).
+The licenses of the other software MiniBoard includes are installed next to it,
+in `third-party-licenses.html` and `installer-licenses.txt`.
