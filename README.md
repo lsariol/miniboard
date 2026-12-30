@@ -215,9 +215,6 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-`cargo test -- --ignored` also runs a test against a board that's plugged in:
-it writes a light show to the board's last slot, reads it back and clears it.
-
 ### Firmware
 
 The firmware is a QMK keymap in `firmware/keyboards/miniboard/keymaps/raw/`.
