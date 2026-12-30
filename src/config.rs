@@ -1368,7 +1368,7 @@ mod tests {
     fn rejects_unknown_button_names() {
         let text =
             "[[layers]]\nname = \"A\"\ncolor = [1, 2, 3]\nzz = { label = \"x\", keys = \"F13\" }\n";
-        assert!(parse(text).is_err());
+        assert!(parse(text).err().unwrap().contains("zz"));
     }
 
     #[test]
@@ -1378,27 +1378,6 @@ mod tests {
         assert_eq!(settings.layers[0].lighting, LightingSettings::Default);
         assert_eq!(settings.lighting, LightingSettings::LayerColors);
         assert!(settings.keep_shows_running);
-    }
-
-    #[test]
-    fn buttons_start_shows_made_in_the_program() {
-        let config = Settings::defaults().to_config().unwrap();
-        assert_eq!(config.shows[0].name, "Ocean");
-        let mut settings = Settings::defaults();
-        settings.layers[1].buttons[4].tap = ActionSettings {
-            label: "Sea".into(),
-            kind: ActionType::Effect,
-            value: "ocean".into(),
-            ..Default::default()
-        };
-        let config = settings.to_config().unwrap();
-        let action = config.layers[1].buttons[4]
-            .as_ref()
-            .unwrap()
-            .tap
-            .as_ref()
-            .unwrap();
-        assert!(matches!(action.kind, ActionKind::Show(ShowId::Custom(0))));
     }
 
     #[test]

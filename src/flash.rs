@@ -290,8 +290,10 @@ mod tests {
     #[test]
     fn rejects_damaged_files() {
         let good = record(0, 0, &[1, 2, 3]);
-        let bad = good.replace(":03", ":04");
-        assert!(Firmware::from_hex(&(bad + ":00000001FF\n")).is_err());
+        for (from, to, problem) in [(":03", ":04", "length"), ("010203", "010204", "checksum")] {
+            let bad = good.replace(from, to) + ":00000001FF\n";
+            assert!(Firmware::from_hex(&bad).err().unwrap().contains(problem));
+        }
         assert!(
             Firmware::from_hex(&good)
                 .err()
@@ -308,10 +310,8 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/firmware/build/miniboard_raw.hex"
         );
-        if let Ok(text) = std::fs::read_to_string(path) {
-            let firmware = Firmware::from_hex(&text).unwrap();
-            assert_eq!(firmware.start, 0);
-            assert!(firmware.end() <= 32768 - BOOTLOADER_SPACE);
-        }
+        let firmware = Firmware::from_hex(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(firmware.start, 0);
+        assert!(firmware.end() <= 32768 - BOOTLOADER_SPACE);
     }
 }

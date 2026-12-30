@@ -807,6 +807,18 @@ mod tests {
         let lights = state.lights();
         assert_eq!(lights.colors[0], [0, 60, 0]);
         assert_eq!(lights.colors[4], [0, 0, 0]);
-        assert_eq!(lights.brightness, 255);
+    }
+
+    #[test]
+    fn the_lights_go_out_while_windows_is_locked() {
+        let mut state = state();
+        let bright = state.lights().brightness;
+        assert_eq!(bright, 255);
+        set_locked(true);
+        let locked = state.lights().brightness;
+        state.config.lights_off_when_locked = false;
+        let kept_on = state.lights().brightness;
+        set_locked(false);
+        assert_eq!((locked, kept_on), (0, bright));
     }
 }
