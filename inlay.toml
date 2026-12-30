@@ -1,0 +1,19 @@
+# How the installer looks and what it offers; package.ps1 packages with it.
+[app]
+id = "MiniBoard" # Velopack's package ID: installed copies stop updating if it changes
+name = "MiniBoard"
+publisher = "Mobasity"
+executable = "miniboard.exe"
+icon = "assets/miniboard.ico"
+quip = "Nine buttons, whatever you need them for."
+
+[installation]
+start_menu = "on"
+desktop_shortcut = "off"
+# The board does nothing while MiniBoard isn't running.
+startup = "on"
+
+# From the icon.
+[appearance]
+main_color = "#1C1C22"
+accent_color = "#405EE6"
