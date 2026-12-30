@@ -409,6 +409,7 @@ impl State {
     fn hold(&mut self, button: usize, layer: usize) {
         match self.numbers {
             Some(exit) if button == exit => {
+                self.pressed[button] = false;
                 self.numbers = None;
                 self.show_current(Reason::Changed);
             }
@@ -442,6 +443,8 @@ impl State {
             }
             &ActionKind::Layer(target) => {
                 let count = self.config.layers.len();
+                // Still held, it would flash white on the new layer.
+                self.pressed[button] = false;
                 self.layer = match target {
                     LayerTarget::Next => (self.layer + 1) % count,
                     LayerTarget::Previous => (self.layer + count - 1) % count,
@@ -453,6 +456,7 @@ impl State {
                 self.show_current(Reason::Changed);
             }
             ActionKind::Numbers => {
+                self.pressed[button] = false;
                 self.numbers = Some(button);
                 self.show_current(Reason::Changed);
             }
@@ -545,7 +549,16 @@ impl State {
         }
     }
 
-    /// The layer's lighting, white on pressed buttons; a light show a button started, or
+    /// Whether the button switches layer or starts number mode. Its press already shows in
+    /// what the board changes to.
+    fn leads_away(&self, button: usize) -> bool {
+        self.numbers.is_none()
+            && self.config.layers[self.layer].buttons[button]
+                .as_ref()
+                .is_some_and(|b| b.navigates())
+    }
+
+    /// The layer's lighting, white on other pressed buttons; a light show a button started, or
     /// one being tried, covers it on the board. Number mode always shows its colours.
     fn lights(&self) -> Lights {
         let mut colors = [[0u8; 3]; BUTTON_COUNT];
@@ -582,8 +595,8 @@ impl State {
             }
         };
         if lit {
-            for (color, &pressed) in colors.iter_mut().zip(&self.pressed) {
-                if pressed {
+            for (button, color) in colors.iter_mut().enumerate() {
+                if self.pressed[button] && !self.leads_away(button) {
                     *color = WHITE;
                 }
             }
@@ -767,6 +780,23 @@ mod tests {
         event(&mut state, 1, false);
         event(&mut state, 1, true);
         assert_eq!(state.lights().effect, 0);
+    }
+
+    #[test]
+    fn only_buttons_that_stay_on_the_layer_flash_white() {
+        let mut state = state();
+        state.layer = 1;
+        event(&mut state, 4, true);
+        assert_eq!(state.lights().colors[4], WHITE);
+        event(&mut state, 4, false);
+        event(&mut state, 0, true);
+        assert_eq!(state.lights().colors[0], [0, 60, 0]);
+        event(&mut state, 0, false);
+        // Layer B does nothing with the button that led there, which is still held.
+        assert_eq!(state.layer, 0);
+        event(&mut state, 2, true);
+        assert_eq!(state.layer, 1);
+        assert_eq!(state.lights().colors[2], [0, 0, 0]);
     }
 
     #[test]

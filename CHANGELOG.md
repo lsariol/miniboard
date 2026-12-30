@@ -24,6 +24,7 @@ The first full release. The board needs its firmware updated once: open Settings
 - The Firmware page no longer opens by itself. A message says when the board needs new firmware, and the tray menu then offers it.
 - The tray menu is shorter: the settings file and the log are opened from the General page.
 - The board is found within a second of being plugged in, and looked for less often while it's missing.
+- Buttons that switch layer keep the layer's colour when pressed, instead of flashing white.
 - USB retries are logged as one total a day.
 
 ### Fixed
