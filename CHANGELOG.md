@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.0.0 (unreleased)
+## v1.0.0 (2026-12-29)
 
 The first full release. The board needs its firmware updated once: open Settings, Firmware, and click the button there.
 
