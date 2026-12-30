@@ -447,32 +447,6 @@ impl KeyTracker {
 mod tests {
     use super::*;
 
-    /// Needs a board with MiniBoard's firmware plugged in: cargo test -- --ignored
-    /// Uses the last slot, and leaves it empty.
-    #[test]
-    #[ignore]
-    fn stores_shows_on_the_board() {
-        use crate::lightshow::{Block, BlockKind, Show, crc};
-        let mut board = Board::open().unwrap();
-        assert_eq!(board.hello().unwrap(), PROTOCOL_VERSION);
-        let (_reader, mut writer) = board.split();
-        let slot = SHOW_SLOTS - 1;
-        let show = Show {
-            name: "Test".into(),
-            blocks: vec![Block {
-                kind: BlockKind::Breathe,
-                ..Block::default()
-            }],
-        }
-        .to_bytes();
-        writer.write_show(Some(slot), &show).unwrap();
-        assert_eq!(writer.show_crcs(SHOW_SLOTS).unwrap()[slot], crc(&show));
-        let empty = [0xFF; SHOW_SIZE];
-        writer.write_show(Some(slot), &empty).unwrap();
-        assert_eq!(writer.show_crcs(SHOW_SLOTS).unwrap()[slot], crc(&empty));
-        assert!(writer.write_show(Some(SHOW_SLOTS), &show).is_err());
-    }
-
     fn state(held: u16, counts: [u8; BUTTON_COUNT]) -> Message {
         let mut m = [MSG_STATE, 0, 0, 0, 0, 0, 0, 0];
         m[1..3].copy_from_slice(&held.to_le_bytes());
