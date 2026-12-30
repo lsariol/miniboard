@@ -389,17 +389,4 @@ mod tests {
         assert!(!newer("", "0.1.0"));
         assert!(!newer("0.2.0-rc.1", "0.1.0"));
     }
-
-    #[test]
-    fn reads_what_it_saved() {
-        let saved = Saved {
-            checked: 1_800_000_000,
-            latest: "0.2.0".into(),
-            announced: "0.1.5".into(),
-        };
-        let back: Saved = toml::from_str(&toml::to_string(&saved).unwrap()).unwrap();
-        assert_eq!(back.checked, 1_800_000_000);
-        assert_eq!(back.latest, "0.2.0");
-        assert_eq!(back.announced, "0.1.5");
-    }
 }

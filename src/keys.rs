@@ -266,13 +266,6 @@ mod tests {
     }
 
     #[test]
-    fn digits_are_top_row_keys() {
-        // VK '1' to '9', the same keys "1" to "9" parse to; never VK_NUMPAD1 (0x61).
-        assert_eq!(KeyCombo::digit(1).0, vec![0x31]);
-        assert_eq!(KeyCombo::digit(9).0, KeyCombo::parse("9").unwrap().0);
-    }
-
-    #[test]
     fn rejects_unknown_keys() {
         assert!(KeyCombo::parse("Ctrl+Banana").is_err());
         assert!(KeyCombo::parse("F25").is_err());

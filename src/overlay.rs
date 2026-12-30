@@ -608,9 +608,12 @@ mod tests {
 
     #[test]
     fn every_screen_can_be_found_by_number() {
-        for number in screen_numbers() {
-            assert!(!find_monitor(Screen::Number(number)).is_null());
-        }
+        let numbers = screen_numbers();
+        let screens: std::collections::HashSet<_> = numbers
+            .iter()
+            .map(|&n| find_monitor(Screen::Number(n)))
+            .collect();
+        assert_eq!(screens.len(), numbers.len());
         // One that isn't connected falls back to the main screen.
         assert_eq!(
             find_monitor(Screen::Number(9999)),

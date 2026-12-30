@@ -126,9 +126,15 @@ mod tests {
 
     #[test]
     fn codes_match_the_firmware() {
+        let firmware = include_str!("../firmware/keyboards/miniboard/keymaps/raw/keymap.c");
+        let names = Kind::ALL.map(|k| k.name().to_uppercase().replace(' ', "_"));
+        let effects = names.map(|n| format!("EFFECT_{n}")).join(", ");
+        assert!(firmware.contains(&format!("{{ EFFECT_NONE, {effects}, EFFECT_COUNT }}")));
+        for (i, kind) in Kind::ALL.into_iter().enumerate() {
+            assert_eq!(ShowId::code(Some(ShowId::BuiltIn(kind))), i as u8 + 1);
+        }
         assert_eq!(ShowId::code(None), 0);
-        assert_eq!(ShowId::code(Some(ShowId::BuiltIn(Kind::Comet))), 3);
-        assert_eq!(ShowId::code(Some(ShowId::BuiltIn(Kind::CandyCane))), 8);
+        assert!(firmware.contains("#define EFFECT_SLOT_FIRST 0x10"));
         assert_eq!(ShowId::code(Some(ShowId::Custom(0))), 0x10);
         assert_eq!(ShowId::code(Some(ShowId::Custom(23))), 0x27);
     }
